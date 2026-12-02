@@ -121,6 +121,8 @@ table.corners{border-collapse:collapse;width:100%}table.corners th{font-size:12p
 .lbl{position:absolute;display:flex;align-items:center;gap:.06in;padding:.05in .08in;overflow:hidden;font-family:Arial,sans-serif}
 .lbl svg{flex:none}.lbl .lt{display:flex;flex-direction:column;gap:2px;min-width:0}
 .lbl .lc{font:700 13pt/1 ui-monospace,Consolas,monospace;letter-spacing:.04em}.lbl .ls{font-size:6.5pt;line-height:1.35;color:#222}
+.lbl.big{border:1px dashed #999;justify-content:center;gap:.12in;padding:.15in}.lbl.big.col{flex-direction:column}.lbl.big .lt{align-items:center;text-align:center}.lbl.big.row .lt{align-items:flex-start;text-align:left}
+.lbl.big .lc{font-size:var(--fs)}.lbl.big .ls{font-size:calc(var(--fs) * .5);margin-top:.06in;color:#000;white-space:nowrap}
 .sheetwrap{overflow-x:auto}
 @media print{header,nav,.noprint,.toast{display:none!important}body{background:#fff;padding:0}main{padding:0;max-width:none}.sheet{box-shadow:none;margin:0;page-break-after:always}.sheetwrap{overflow:visible}@page{size:letter;margin:0}}
 .testbar{display:block;background:repeating-linear-gradient(45deg,#5b2a86 0 14px,#6d35a0 14px 28px);color:#fff;padding:8px 16px;font-weight:800;text-align:center;font-size:14px;text-decoration:none;letter-spacing:.02em}
@@ -301,7 +303,7 @@ const now = () => new Date().toISOString();
 const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
 const pad = (n, w) => String(n ?? '').padStart(w, '0');
 const me = () => S.settings.name || S.session?.email || 'unknown';
-const DEF = { name: '', role: '', level_cm: 10, gps_secs: 10, gps_max_acc: 2, gps_source: 'Phone/tablet built-in GPS', datum: 'WGS84 / ITRF (device)', theme: 'auto', scan_sound: 'on', sb_url: 'https://xmvzhxlqagstuvqvcyhc.supabase.co', sb_key: 'sb_publishable_SUcJNMK83_q6eTAVWLr-Rw_cVItt_6b' };
+const DEF = { name: '', role: '', level_cm: 10, gps_secs: 10, gps_max_acc: 2, gps_source: 'Phone/tablet built-in GPS', datum: 'WGS84 / ITRF (device)', theme: 'auto', scan_sound: 'on', scan_input: 'auto', sb_url: 'https://xmvzhxlqagstuvqvcyhc.supabase.co', sb_key: 'sb_publishable_SUcJNMK83_q6eTAVWLr-Rw_cVItt_6b' };
 
 function live(tbl) { return [...S.recs.values()].filter(r => r.tbl === tbl && !r.deleted); }
 function kids(parent, tbl) { return live(tbl).filter(r => r.parent === parent); }
@@ -1937,6 +1939,7 @@ async function viewSettings() {
       <div class="f"><label>GPS averaging (seconds)</label><input id="s_gps_secs" inputmode="numeric" value="${esc(s.gps_secs)}"></div>
       <div class="f w2"><label>Usual GPS source on this device</label><select id="s_gps_source">${GPS_SOURCES.map(g => `<option ${g.k === srcInfo(s.gps_source).k ? 'selected' : ''}>${esc(g.k)}</option>`).join('')}</select><div class="help">Can be changed for each capture. Accuracy warnings follow the source.</div></div>
       <div class="f w2"><label>Datum / reference frame label</label><input id="s_datum" value="${esc(s.datum)}"><div class="help">Phone/browser coordinates are WGS84. With Emlid RTK, use the frame of your correction source.</div></div>
+      <div class="f"><label>Label scanning on this device</label><select id="s_scan_input">${[['auto', 'Auto (USB scanner on computers, camera on phones)'], ['usb', 'USB QR scanner'], ['camera', 'Camera']].map(([v, t]) => `<option value="${v}" ${(s.scan_input || 'auto') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
       <div class="f"><label>Scan sounds</label><select id="s_scan_sound">${['on', 'off'].map(t => `<option ${(s.scan_sound || 'on') === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
       <div class="f"><label>Theme</label><select id="s_theme">${['auto', 'light', 'dark'].map(t => `<option ${s.theme === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
       <div class="grp">Server (Supabase)</div>
@@ -1957,7 +1960,7 @@ async function viewSettings() {
       <div class="btns"><button class="btn" id="demo">Load practice data</button><a class="btn sec" href="#/testplan">Test checklist</a>${s.test_only ? '' : '<button class="btn sec" id="tmoff">Leave test mode</button>'}</div>`
       : `<p class="help">Practise or test the app without touching project data. Test mode has its own storage on this device and its own table on the server.</p><div class="btns"><button class="btn sec" id="tmon">Switch to test mode</button></div>`}</div>
     <h3>Reference</h3><div class="btns"><a class="btn sec" href="#/parishes">Parish numbers (ID code key)</a><a class="btn sec" href="#/offline">Offline maps (imagery)</a></div>
-    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.52 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
+    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.54 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
   if ($('#s_rep')) CORE.myProfile().then(p => {
     const cb = $('#s_rep'); if (!cb || !p) return;
     cb.checked = reportsOn(p); cb.disabled = false; $('#s_rep_h').textContent = `Sent to ${p.email}.`;
@@ -2839,22 +2842,34 @@ function diagBagPrompt(level, cats) {
 }
 
 let scanStream = null;
-function openScanner(title = 'Scan label') {
+// label scanning: camera (phones) or a USB QR scanner, which types the code and presses Enter (computers).
+// "auto" = USB scanner on computers without a touch screen, camera on phones and tablets; switch in the scan window or Settings.
+const scanMode = () => { const v = S.settings.scan_input || 'auto'; return v === 'auto' ? ('ontouchstart' in window || navigator.maxTouchPoints > 0 ? 'camera' : 'usb') : v; };
+function openScanner(title = 'Scan label', mode) {
+  mode = mode || scanMode();
   return new Promise(resolve => {
+    const usb = mode === 'usb';
     const m = document.createElement('div'); m.className = 'modal';
     m.innerHTML = `<div class="card" style="max-width:520px"><b>${esc(title)}</b>
-      <div class="scanbox" style="margin:10px 0"><video playsinline muted></video><div class="aim"></div></div>
-      <div class="help sm" id="smsg">Point the camera at the QR code.</div>
-      <div class="qrrow" style="margin-top:8px"><input id="sman" placeholder="…or type / use a USB scanner" autocapitalize="characters" autocomplete="off"><button class="btn sm" id="sok">OK</button></div>
-      <div class="btns" style="justify-content:flex-end"><button class="btn sec" id="sx">Cancel</button></div></div>`;
+      ${usb ? `<div class="usbready" style="margin:10px 0;padding:22px 14px;border:3px dashed var(--acc);border-radius:14px;text-align:center"><div style="font-size:40px;line-height:1">▣</div><b style="font-size:19px">Ready: scan the label with the USB scanner</b><div class="help">Point the scanner at the QR code and pull the trigger.</div></div>`
+        : `<div class="scanbox" style="margin:10px 0"><video playsinline muted></video><div class="aim"></div></div>`}
+      <div class="help sm" id="smsg">${usb ? '' : 'Point the camera at the QR code.'}</div>
+      <div class="qrrow" style="margin-top:8px"><input id="sman" placeholder="${usb ? 'Scanned code appears here (or type it)' : '…or type / use a USB scanner'}" autocapitalize="characters" autocomplete="off"><button class="btn sm" id="sok">OK</button></div>
+      <div class="btns" style="justify-content:space-between"><button class="btn sm sec" id="sswap">${usb ? '📷 Use the camera instead' : '▣ Use a USB scanner instead'}</button><button class="btn sec" id="sx">Cancel</button></div></div>`;
     document.body.append(m);
     const video = $('video', m), msg = $('#smsg', m), man = $('#sman', m);
     let stop = false; const cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
-    const done = v => { if (stop) return; stop = true; scanStream?.getTracks().forEach(t => t.stop()); scanStream = null; m.remove(); resolve(v); };
+    const close = () => { if (stop) return false; stop = true; scanStream?.getTracks().forEach(t => t.stop()); scanStream = null; m.remove(); document.removeEventListener('keydown', grab, true); return true; };
+    const done = v => { if (close()) resolve(v); };
     $('#sx', m).onclick = () => done(null);
-    const manual = () => { const v = man.value.trim(); if (!v) return; const c = parseCode(v); if (!c) { msg.textContent = `“${v}” is not a KNF label code (B-XXXXXX or X-XXXXXX).`; return; } done(c); };
+    $('#sswap', m).onclick = async () => { const nm = usb ? 'camera' : 'usb'; S.settings.scan_input = nm; await CORE.setMeta('settings', S.settings); if (close()) openScanner(title, nm).then(resolve); };
+    const manual = () => { const v = man.value.trim(); if (!v) return; const c = parseCode(v); if (!c) { msg.textContent = `“${v}” is not a KNF label code (B-XXXXXX or X-XXXXXX).`; man.value = ''; man.focus(); return; } done(c); };
     $('#sok', m).onclick = manual; man.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); manual(); } };
-    if (!('ontouchstart' in window)) man.focus();
+    // a USB scanner "types" into whatever has focus: catch it even if the box lost focus
+    const grab = e => { if (stop || e.target === man || e.ctrlKey || e.altKey || e.metaKey) return; if (e.key === 'Enter' && man.value) { e.preventDefault(); manual(); } else if (e.key.length === 1) { e.preventDefault(); man.value += e.key; man.focus(); } };
+    document.addEventListener('keydown', grab, true);
+    if (usb || !('ontouchstart' in window)) setTimeout(() => man.focus(), 30);
+    if (usb) return;
     let det = null;
     (async () => {
       try { if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats()).includes('qr_code')) det = new BarcodeDetector({ formats: ['qr_code'] }); } catch (e) { }
@@ -3478,7 +3493,7 @@ async function viewScan(code) {
   setTitle('Scan');
   if (!code) {
     $('#app').innerHTML = `<h2>Scan a label</h2>
-      <button class="btn bigscan" id="go">▣ Open camera</button>
+      <button class="btn bigscan" id="go">▣ Scan a label</button>
       <div class="card" style="margin-top:12px"><div class="f"><label for="typed">Or type the code / use a USB scanner</label><div class="qrrow"><input id="typed" placeholder="B-XXXXXX or X-XXXXXX" autocapitalize="characters" autocomplete="off"><button class="btn sm" id="tok">Go</button></div></div></div>
       <div class="btns"><a class="btn sec" href="#/labels">Print labels</a><a class="btn sec" href="#/boxes">All boxes</a></div>
       <div class="help">Bag labels start with B-, box labels with X-. Phones can also scan with their own camera app: the label opens this page.</div>`;
@@ -3796,10 +3811,14 @@ const LAYOUTS = {
   '5160': { name: 'Avery 5160 / 8160 / weatherproof equiv. (30 per sheet, 2⅝ × 1 in)', cols: 3, rows: 10, w: 2.625, h: 1, top: 0.5, left: 0.1875, gx: 0.125, gy: 0, qr: 0.86 },
   '5163': { name: 'Avery 5163 / 8163 (10 per sheet, 4 × 2 in), good for boxes', cols: 2, rows: 5, w: 4, h: 2, top: 0.5, left: 0.156, gx: 0.1875, gy: 0, qr: 1.75 },
   'grid': { name: 'Plain paper grid (24 per sheet, cut by hand)', cols: 4, rows: 6, w: 2, h: 1.75, top: 0.25, left: 0.25, gx: 0, gy: 0, qr: 1.15 },
+  // big labels for boxes: easy to see and scan across the room (plain paper or full-sheet label stock, cut on the dashed lines)
+  'big4': { name: 'BIG: 4 per sheet (QR 3.6 in), plain paper', cols: 2, rows: 2, w: 4, h: 5.25, top: 0.25, left: 0.25, gx: 0, gy: 0, qr: 3.6, big: 'col', fs: 30 },
+  'big6': { name: 'BIG: 6 per sheet (QR 2.5 in), plain paper', cols: 2, rows: 3, w: 4, h: 3.5, top: 0.25, left: 0.25, gx: 0, gy: 0, qr: 2.5, big: 'col', fs: 22 },
+  'big8': { name: 'BIG: 8 per sheet (QR 2.2 in), plain paper', cols: 2, rows: 4, w: 4, h: 2.625, top: 0.25, left: 0.25, gx: 0, gy: 0, qr: 2.2, big: 'row', fs: 18 },
 };
 function viewLabels(qs) {
   setTitle('Print labels');
-  const L = S.lbl ||= { kind: qs === 'X' ? 'X' : 'B', layout: qs === 'X' ? '5163' : '5160', sheets: 1, codes: [] };
+  const L = S.lbl ||= { kind: qs === 'X' ? 'X' : 'B', layout: qs === 'X' ? 'big6' : '5160', sheets: 1, codes: [] };
   const lay = LAYOUTS[L.layout];
   const sheetHTML = codes => {
     const per = lay.cols * lay.rows, pages = [];
@@ -3807,6 +3826,8 @@ function viewLabels(qs) {
       pages.push(`<div class="sheet">${codes.slice(p, p + per).map((c, i) => {
         const col = i % lay.cols, row = Math.floor(i / lay.cols);
         const x = lay.left + col * (lay.w + lay.gx), y = lay.top + row * (lay.h + lay.gy);
+        if (lay.big) return `<div class="lbl big ${lay.big}" style="left:${x}in;top:${y}in;width:${lay.w}in;height:${lay.h}in;--fs:${lay.fs}pt">${qrSVG(labelText(c), lay.qr + 'in')}
+          <div class="lt"><div class="lc">${c}</div><div class="ls">${c[0] === 'B' ? 'Site ________ Unit ____ Lvl ____' : 'KNF BOX No. ______'}</div></div></div>`;
         return `<div class="lbl" style="left:${x}in;top:${y}in;width:${lay.w}in;height:${lay.h}in">${qrSVG(labelText(c), lay.qr + 'in')}
           <div class="lt"><div class="lc">${c}</div><div class="ls">${c[0] === 'B' ? 'KNF · Site ______<br>Unit ____ Lvl ____<br>Date ______' : 'KNF BOX · No. ______<br>Project ____________'}</div></div></div>`;
       }).join('')}</div>`);
@@ -3823,7 +3844,7 @@ function viewLabels(qs) {
     <div class="help">Every label gets a random code that can't repeat, so several people can print labels without coordinating. Print at 100% / “Actual size”. Use weatherproof labels for field bags.${appBase() ? '' : ' <b>Print from the installed/hosted app so phone cameras can open the label directly.</b>'}</div>
     ${L.codes.length ? `<h3>${L.codes.length} labels</h3>` : ''}</div>
     <div class="sheetwrap">${L.codes.length ? sheetHTML(L.codes) : ''}</div>`;
-  $('#lk').onchange = e => { L.kind = e.target.value; L.layout = L.kind === 'X' ? '5163' : '5160'; L.codes = []; viewLabels(); };
+  $('#lk').onchange = e => { L.kind = e.target.value; L.layout = L.kind === 'X' ? 'big6' : '5160'; L.codes = []; viewLabels(); };
   $('#ll').onchange = e => { L.layout = e.target.value; L.codes = []; viewLabels(); };
   $('#lgen').onclick = () => { L.sheets = Math.max(1, Math.min(20, +$('#ln').value || 1)); const lay2 = LAYOUTS[L.layout]; L.codes = Array.from({ length: L.sheets * lay2.cols * lay2.rows }, () => newCode(L.kind)); viewLabels(); };
   $('#lprint') && ($('#lprint').onclick = () => window.print());
