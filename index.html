@@ -2059,7 +2059,7 @@ async function viewSettings() {
       <div class="btns"><button class="btn" id="demo">Load practice data</button><a class="btn sec" href="#/testplan">Test checklist</a>${s.test_only ? '' : '<button class="btn sec" id="tmoff">Leave test mode</button>'}</div>`
       : `<p class="help">Practise or test the app without touching project data. Test mode has its own storage on this device and its own table on the server.</p><div class="btns"><button class="btn sec" id="tmon">Switch to test mode</button></div>`}</div>
     <h3>Reference</h3><div class="btns"><a class="btn sec" href="#/parishes">Parish numbers (ID code key)</a><a class="btn sec" href="#/offline">Offline maps (imagery)</a></div>
-    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.58 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
+    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.60 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
   if ($('#s_rep')) CORE.myProfile().then(p => {
     const cb = $('#s_rep'); if (!cb || !p) return;
     cb.checked = reportsOn(p); cb.disabled = false; $('#s_rep_h').textContent = `Sent to ${p.email}.`;
@@ -3577,6 +3577,7 @@ function viewHome() {
     </div>
     <div class="minis">
       <a class="mini" href="#/scan">▣ Scan a label</a>
+      ${canLead() ? '' : '<a class="mini" href="#/hours?mine=1">🕘 My hours</a>'}
       <a class="mini" href="#/data">⟳ Sync${dc ? ` <span class="badge nogps">${dc} draft${dc > 1 ? 's' : ''}</span>` : ''}</a>
       <a class="mini" href="#/labels">⎙ Print labels</a>
       <a class="mini" href="#/offline">🗺 Offline maps</a>
@@ -4030,11 +4031,12 @@ const kindLabel = k => LISTS.day_kind[k] || (isTravel(k) ? 'Travel day' : 'Field
 function crewHours(day, c) {
   // travel to / from the field: paid the place's set travel time (no lunch), from the time they left
   if (isTravel(day.kind) && num(day.travel_h) != null && !c.by_clock) { const s = tmin(c.start); if (s == null) return null; const m = Math.round(num(day.travel_h) * 60);
-    return { worked: num(day.travel_h), drive: 0, total: num(day.travel_h), in1: s, out1: s + m, in2: null, out2: null, travel: 1 }; }
+    const adj = num(c.adj_h) || 0; return { worked: num(day.travel_h), drive: 0, adj, total: Math.max(0, num(day.travel_h) + adj), in1: s, out1: s + m, in2: null, out2: null, travel: 1 }; }
   const s = tmin(c.start), e = tmin(c.end); if (s == null || e == null || e <= s) return null;
   const lunchAt = (s <= 11 * 60 + 30 && e >= 13 * 60) ? 12 * 60 : Math.max(s, Math.round(((s + e) / 2 - 15) / 15) * 15);
   const worked = Math.max(0, (e - s - LUNCH_MIN) / 60), drive = c.own_vehicle && !isTravel(day.kind) ? 1 : 0;
-  return { worked, drive, total: worked + drive, in1: s, out1: lunchAt, in2: lunchAt + LUNCH_MIN, out2: e };
+  const adj = num(c.adj_h) || 0;
+  return { worked, drive, adj, total: Math.max(0, worked + drive + adj), in1: s, out1: lunchAt, in2: lunchAt + LUNCH_MIN, out2: e };
 }
 const openDays = () => live('fielddays').filter(r => r.data.day_status === 'open').sort((a, b) => (a.data.date < b.data.date ? 1 : -1));
 const todayOpenDay = () => openDays().find(r => r.data.date === today()) || null;
@@ -4047,7 +4049,7 @@ async function peopleList() {   // everyone with a login (cached on this device 
   return [...names.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 function dayLog(r, what) { r.data.log = [...(r.data.log || []), { t: now(), by: me(), what }]; }
-const dayEditable = r => canLead() && (r.data.day_status === 'open' || isAdmin());
+const dayEditable = r => canLead() && (r.data.day_status === 'open' || isAdmin() || r.data.date >= ymd(utc(payPeriod(today()).start) - 14 * dayMs));
 
 function homeDayLine() {
   if (!canLead()) return '';
@@ -4216,13 +4218,14 @@ function viewFieldDay(id, qs) {
         <td>${ed ? `<input type="time" data-k="start" value="${esc(c.start || '')}">` : esc(ampm(tmin(c.start)))}</td>
         <td>${ed && !(isTravel(d.kind) && d.travel_h != null) ? `<input type="time" data-k="end" value="${esc(c.end || '')}">` : esc(ampm(tmin(c.end)) || '—')}</td>
         <td>${ed ? `<input type="checkbox" data-k="own_vehicle" ${c.own_vehicle ? 'checked' : ''} ${isTravel(d.kind) ? 'disabled' : ''} style="width:22px;height:22px;min-height:0">` : c.own_vehicle && !isTravel(d.kind) ? '✓ +1 h' : '—'}</td>
-        <td>${h ? `<b>${hrs(h.total)}</b>${h.drive ? ' <span class="help">(incl. 1 h vehicle)</span>' : ''}` : '<span class="help">—</span>'}</td>
-        ${ed ? `<td><button class="btn sm sec bad" data-rm="${ix}" title="Remove">✕</button></td>` : ''}</tr>`; }).join('') || '<tr><td colspan="6" class="help">You are not on this day’s crew.</td></tr>'}
+        <td>${h ? `<b>${hrs(h.total)}</b>${h.drive ? ' <span class="help">(incl. 1 h vehicle)</span>' : ''}${h.adj ? ` <span class="help">(${h.adj > 0 ? '+' : ''}${hrs(h.adj)} h ${esc(c.adj_note || 'adjusted')})</span>` : ''}` : '<span class="help">—</span>'}</td>
+        ${ed ? `<td style="white-space:nowrap"><button class="btn sm sec" data-adj="${ix}" title="Extra or less time">± h</button> <button class="btn sm sec bad" data-rm="${ix}" title="Remove">✕</button></td>` : ''}</tr>`; }).join('') || '<tr><td colspan="6" class="help">You are not on this day’s crew.</td></tr>'}
       ${canLead() ? `<tr><td><b>Total</b></td><td></td><td></td><td></td><td><b>${hrs(tot)}</b></td>${ed ? '<td></td>' : ''}</tr>` : ''}</table></div>
     ${ed ? `<div class="qrrow"><input id="fd_add" placeholder="Add a person (late arrival or no login)"><button class="btn sm sec" id="fd_addb">Add</button></div>` : ''}
     <div class="card" style="margin-top:8px"><div class="f"><label for="fd_notes">Notes</label><textarea id="fd_notes" rows="2" ${ed ? '' : 'disabled'}>${esc(d.notes || '')}</textarea></div></div>
     <div class="formbar">${ed && open ? `<button class="btn" id="fd_close">Close the day (back at the hotel)…</button>` : ''}${!open && isAdmin() ? '<button class="btn sec" id="fd_reopen">Reopen</button>' : ''}<a class="btn sec" href="#/">Home</a></div>
-    ${!open && !isAdmin() && canLead() ? '<div class="help">Closed days can only be changed by the PI.</div>' : ''}
+    ${ed ? '<div class="help">Late arrival or left early: change that person’s start or end time. Extra work (or time off) that the clock does not show: tap <b>± h</b> and give a reason; it shows on the UL timesheet. Every change is in the change log.</div>' : ''}
+    ${!open && !ed && canLead() ? '<div class="help">This day is in an older pay period: only the PI can change it now.</div>' : ''}
     ${canLead() && (d.log || []).length ? `<details style="margin-top:8px"><summary class="help">Change log (${d.log.length})</summary><ul class="help">${d.log.map(l => `<li>${esc(new Date(l.t).toLocaleString())} · ${esc(l.by)}: ${esc(l.what)}</li>`).join('')}</ul></details>` : ''}`;
   const commit = async (what) => { dayLog(r, what); await save(r); viewFieldDay(id); };
   if (ed) {
@@ -4230,6 +4233,24 @@ function viewFieldDay(id, qs) {
       const c = d.crew[+inp.closest('tr').dataset.i], k = inp.dataset.k, v = inp.type === 'checkbox' ? inp.checked : inp.value;
       c[k] = v; if (k === 'start' && isTravel(d.kind) && d.travel_h != null && tmin(v) != null) { const e = tmin(v) + Math.round(num(d.travel_h) * 60); c.end = pad(Math.floor(e / 60) % 24, 2) + ':' + pad(e % 60, 2); }
       commit(`${c.name}: ${k === 'own_vehicle' ? (v ? 'drove own vehicle' : 'did not drive own vehicle') : k + ' ' + (v || 'cleared')}`);
+    });
+    $('#app').querySelectorAll('[data-adj]').forEach(b => b.onclick = () => {
+      const c = d.crew[+b.dataset.adj], m = document.createElement('div'); m.className = 'modal';
+      m.innerHTML = `<div class="card"><b style="font-size:17px">Extra or less time · ${esc(c.name)}</b>
+        <div class="help" style="margin:4px 0 8px">For time the start and end times do not show, e.g. +1 for cleaning equipment at the hotel, −0.5 for a long break. Use quarter hours. For a late start or early finish, change the start or end time instead.</div>
+        <div class="grid"><div class="f"><label for="adj_h">Hours (+ or −)</label><input id="adj_h" inputmode="decimal" value="${esc(c.adj_h ?? '')}" placeholder="e.g. 1 or -0.5"></div>
+        <div class="f w2"><label for="adj_n">Reason</label><input id="adj_n" value="${esc(c.adj_note || '')}" placeholder="e.g. washed screens at the hotel"></div></div>
+        <div class="btns" style="justify-content:flex-end"><button class="btn sec" data-v="0">Cancel</button>${c.adj_h ? '<button class="btn sec bad" data-v="x">Remove</button>' : ''}<button class="btn" data-v="1">Save</button></div></div>`;
+      document.body.append(m);
+      m.onclick = ev => { const v = ev.target.dataset.v; if (v == null) return;
+        if (v === '0') return m.remove();
+        if (v === 'x') { m.remove(); const old = c.adj_h; delete c.adj_h; delete c.adj_note; return commit(`${c.name}: removed ${old} h adjustment`); }
+        const h = num(String($('#adj_h', m).value).replace(',', '.').replace('−', '-')), why = $('#adj_n', m).value.trim();
+        if (h == null || h === 0 || Math.abs(h) > 12) return toast('Hours between -12 and 12, not 0');
+        if (Math.abs(h * 4 - Math.round(h * 4)) > 1e-9) return toast('Use quarter hours (0.25, 0.5, 0.75…)');
+        if (!why) return toast('Give a reason');
+        m.remove(); c.adj_h = h; c.adj_note = why; commit(`${c.name}: ${h > 0 ? '+' : ''}${h} h (${why})`);
+      };
     });
     $('#app').querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => { const c = d.crew[+b.dataset.rm]; if (!(await ask(`Remove ${c.name} from this day?`, 'Remove'))) return; d.crew.splice(+b.dataset.rm, 1); commit('Removed ' + c.name); });
     $('#fd_addb').onclick = () => { const n = $('#fd_add').value.trim(); if (!n) return; if (d.crew.some(c => c.name === n)) return toast('Already on the crew'); d.crew.push({ name: n, uid: null, start: nowHM(), end: '', own_vehicle: false }); commit('Added ' + n); };
@@ -4269,8 +4290,8 @@ function personDays(name, period) {   // that person's entries in a pay period, 
   const out = {};
   for (const r of live('fielddays')) {
     if (!period.days.includes(r.data.date)) continue;
-    for (const c of r.data.crew || []) if (c.name === name) { const h = crewHours(r.data, c); if (!h) continue;
-      const o = out[r.data.date]; out[r.data.date] = o ? { ...o, in1: Math.min(o.in1, h.in1), out2: Math.max(o.out2 ?? o.out1, h.out2 ?? h.out1), worked: o.worked + h.worked, drive: Math.max(o.drive, h.drive), total: o.worked + h.worked + Math.max(o.drive, h.drive), kind: o.kind, travel: o.travel || h.travel, out1: o.travel || h.travel ? null : o.out1, in2: o.travel || h.travel ? null : o.in2, double: 1 } : { ...h, kind: r.data.kind, open: r.data.day_status === 'open' }; }
+    for (const c of r.data.crew || []) if (c.name === name) { const h = crewHours(r.data, c); if (!h) continue; h.notes = h.adj ? [`${h.adj > 0 ? '+' : ''}${hrs(h.adj)} h ${c.adj_note || ''}`.trim()] : []; h.day_id = r.id;
+      const o = out[r.data.date]; out[r.data.date] = o ? { ...o, in1: Math.min(o.in1, h.in1), out2: Math.max(o.out2 ?? o.out1, h.out2 ?? h.out1), worked: o.worked + h.worked, drive: Math.max(o.drive, h.drive), total: o.worked + h.worked + Math.max(o.drive, h.drive) + (o.adj || 0) + (h.adj || 0), adj: (o.adj || 0) + (h.adj || 0), notes: [...(o.notes || []), ...h.notes], kind: o.kind, travel: o.travel || h.travel, out1: o.travel || h.travel ? null : o.out1, in2: o.travel || h.travel ? null : o.in2, double: 1 } : { ...h, kind: r.data.kind, open: r.data.day_status === 'open' }; }
   }
   return out;
 }
@@ -4280,10 +4301,17 @@ async function viewHours(qs) {
   if (!canLead()) {   // crew: just their own hours
     const per = payPeriod(today()), mine = personDays(me(), per);
     $('#app').innerHTML = `<h2>My hours</h2><div class="help">Pay period ${usd(per.start)} – ${usd(per.end)}. Ask the field director if something looks wrong.</div>
-      <div class="card"><table class="tgt">${per.days.filter(x => mine[x]).map(x => `<tr><td>${usd(x)}</td><td>${ampm(mine[x].in1)}–${ampm(mine[x].out2 ?? mine[x].out1)}${mine[x].kind && isTravel(mine[x].kind) ? ' (travel)' : ''}</td><td><b>${hrs(mine[x].total)}</b>${mine[x].drive ? ' (incl. 1 h vehicle)' : ''}</td></tr>`).join('') || '<tr><td class="help">No hours yet this period</td></tr>'}</table></div>`;
+      <div class="card"><table class="tgt">${per.days.filter(x => mine[x]).map(x => `<tr><td>${usd(x)}</td><td>${ampm(mine[x].in1)}–${ampm(mine[x].out2 ?? mine[x].out1)}${mine[x].kind && isTravel(mine[x].kind) ? ' (travel)' : ''}</td><td><b>${hrs(mine[x].total)}</b>${mine[x].drive ? ' (incl. 1 h vehicle)' : ''}${mine[x].notes?.length ? ' · ' + esc(mine[x].notes.join('; ')) : ''}</td></tr>`).join('') || '<tr><td class="help">No hours yet this period</td></tr>'}</table></div>`;
     return;
   }
   const p = new URLSearchParams(qs || ''), per = payPeriod(p.get('p') || today()), prev = ymd(utc(per.start) - dayMs), next = ymd(utc(per.end) + dayMs);
+  if (p.get('person')) {   // one person's days in the period, each opening the day to edit their times
+    const n = p.get('person'), pd = personDays(n, per), ds = per.days.filter(x => pd[x]), tot = ds.reduce((a, x) => a + pd[x].total, 0);
+    $('#app').innerHTML = `<div class="crumbs"><a href="#/hours?p=${per.start}">Time</a></div><h2>${esc(n)}</h2><div class="help">Pay period ${usd(per.start)} – ${usd(per.end)} · <b>${hrs(tot)} h</b>. Tap a day to change this person’s start or end time or add extra time.</div>
+      <div class="list">${ds.map(x => { const h = pd[x], r = get(h.day_id); return `<a class="row" href="#/fieldday/${h.day_id}"><div class="t"><b>${esc(usd(x))} · ${esc(kindLabel(r?.data.kind))}</b><small>${ampm(h.in1)}–${ampm(h.out2 ?? h.out1)} · <b>${hrs(h.total)} h</b>${h.drive ? ' · incl. 1 h vehicle' : ''}${h.notes.length ? ' · ' + esc(h.notes.join('; ')) : ''}${h.double ? ' · two entries combined' : ''}</small></div><span aria-hidden="true">›</span></a>`; }).join('') || '<div class="empty">No days</div>'}</div>
+      <div class="btns"><a class="btn" href="#/timesheet?p=${per.start}&n=${encodeURIComponent(n)}">UL timesheet</a></div>`;
+    return;
+  }
   const ulids = (await CORE.getMeta('ulids')) || {};
   const names = [...new Set(live('fielddays').filter(r => per.days.includes(r.data.date)).flatMap(r => (r.data.crew || []).map(c => c.name)))].sort();
   const rows = names.map(n => { const pd = personDays(n, per), v = Object.values(pd); return { n, days: v.length, worked: v.reduce((a, x) => a + x.worked, 0), drive: v.reduce((a, x) => a + x.drive, 0), total: v.reduce((a, x) => a + x.total, 0), open: v.some(x => x.open) }; });
@@ -4302,7 +4330,7 @@ async function viewHours(qs) {
     <div class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><a class="btn sm sec" href="#/hours?p=${prev}">‹ Earlier</a><b style="flex:1;text-align:center">Pay period ${usd(per.start)} – ${usd(per.end)}</b><a class="btn sm sec" href="#/hours?p=${next}">Later ›</a></div>
     <div class="card" style="overflow-x:auto"><table class="tgt"><tr><th>Name</th><th>Days</th><th>Worked</th><th>Own vehicle</th><th>Total</th><th></th></tr>
       ${rows.map(x => `<tr><td><b>${esc(x.n)}</b>${x.open ? ' <span class="badge">day still open</span>' : ''}</td><td>${x.days}</td><td>${hrs(x.worked)}</td><td>${x.drive ? hrs(x.drive) + ' h' : '—'}</td><td><b>${hrs(x.total)}</b></td>
-        <td><a class="btn sm" href="#/timesheet?p=${per.start}&n=${encodeURIComponent(x.n)}">UL timesheet</a></td></tr>`).join('') || '<tr><td colspan="6" class="help">No field days in this pay period</td></tr>'}</table></div>
+        <td style="white-space:nowrap"><a class="btn sm sec" href="#/hours?p=${per.start}&person=${encodeURIComponent(x.n)}">Days</a> <a class="btn sm" href="#/timesheet?p=${per.start}&n=${encodeURIComponent(x.n)}">UL timesheet</a></td></tr>`).join('') || '<tr><td colspan="6" class="help">No field days in this pay period</td></tr>'}</table></div>
     <div class="btns"><button class="btn sec" id="hr_csv">⬇ Excel / CSV of this period</button></div>
     <h3>Days in this period</h3><div class="list">${days.map(r => `<a class="row" href="#/fieldday/${r.id}"><div class="t"><b>${esc(TABLES.fielddays.title(r.data))}</b><small>lead ${esc(r.data.lead)} · ${(r.data.crew || []).length} people${r.data.where ? ' · ' + esc(r.data.where) : ''}</small></div><span aria-hidden="true">›</span></a>`).join('') || '<div class="empty">None</div>'}</div>
     ${isAdmin() ? `<h3>Timesheet details (only on this device)</h3><div class="card grid">
@@ -4312,8 +4340,8 @@ async function viewHours(qs) {
   $('#app').querySelectorAll('[data-ulid]').forEach(i => i.onchange = async () => { const u = (await CORE.getMeta('ulids')) || {}; u[i.dataset.ulid] = i.value.trim(); await CORE.setMeta('ulids', u); toast('Saved on this device'); });
   $('#hr_anchor') && ($('#hr_anchor').onchange = async () => { const v = $('#hr_anchor').value; if (new Date(v + 'T12:00').getDay() !== 6) return toast('Pick a Saturday'); S.settings.pay_anchor = v; await CORE.setMeta('settings', S.settings); viewHours(qs); });
   $('#hr_csv').onclick = () => {
-    const L = [['Name', 'Date', 'Day type', 'In', 'Out (lunch)', 'In', 'Out', 'Worked h', 'Own vehicle h', 'Total h'].join(',')];
-    for (const x of rows) { const pd = personDays(x.n, per); for (const dt of per.days) if (pd[dt]) { const h = pd[dt]; L.push([csvCell(x.n), dt, kindLabel(h.kind), ampm(h.in1), ampm(h.out1), ampm(h.in2), ampm(h.out2), hrs(h.worked), h.drive || '', hrs(h.total)].join(',')); } }
+    const L = [['Name', 'Date', 'Day type', 'In', 'Out (lunch)', 'In', 'Out', 'Worked h', 'Own vehicle h', 'Extra / less h', 'Reason', 'Total h'].join(',')];
+    for (const x of rows) { const pd = personDays(x.n, per); for (const dt of per.days) if (pd[dt]) { const h = pd[dt]; L.push([csvCell(x.n), dt, kindLabel(h.kind), ampm(h.in1), ampm(h.out1), ampm(h.in2), ampm(h.out2), hrs(h.worked), h.drive || '', h.adj ? hrs(h.adj) : '', csvCell((h.notes || []).join('; ')), hrs(h.total)].join(',')); } }
     download(new Blob(['﻿' + L.join('\r\n')], { type: 'text/csv' }), `KNF_hours_${per.start}_to_${per.end}.csv`);
   };
 }
@@ -4329,7 +4357,7 @@ async function viewTimesheet(qs) {
     return `<table class="ts"><tr><td class="rl">Date:</td>${ds.map(x => `<td>${pd[x] ? usd(x) : ''}</td>`).join('')}</tr>
       <tr><td class="rl">In</td>${ds.map(x => cell(x, h => t12(h.in1))).join('')}</tr><tr><td class="rl">Out</td>${ds.map(x => cell(x, h => t12(h.out1))).join('')}</tr>
       <tr><td class="rl">In</td>${ds.map(x => cell(x, h => t12(h.in2))).join('')}</tr><tr><td class="rl">Out</td>${ds.map(x => cell(x, h => t12(h.out2))).join('')}</tr>
-      <tr class="tot"><td class="rl">Total:</td>${ds.map(x => cell(x, h => hrs(h.total) + (h.drive ? '*' : ''))).join('')}</tr></table>`; };
+      <tr class="tot"><td class="rl">Total:</td>${ds.map(x => cell(x, h => hrs(h.total) + (h.drive ? '*' : '') + (h.adj ? '†' : ''))).join('')}</tr></table>`; };
   $('#app').innerHTML = `<div class="noprint"><div class="crumbs"><a href="#/hours?p=${per.start}">Time</a></div>
       <div class="btns"><button class="btn" id="ts_print">⎙ Print / save as PDF</button><a class="btn sec" href="#/hours?p=${per.start}">Back</a></div>
       ${ulid ? '' : '<div class="check">No ULID saved for this person. Add it on the Hours page (PI only), or write it in by hand.</div>'}
@@ -4341,6 +4369,7 @@ async function viewTimesheet(qs) {
       <table class="ts head"><tr><td class="rl"></td>${DAYS.map(x => `<th>${x}</th>`).join('')}</tr></table>
       ${week(0)}${week(1)}
       ${veh.length ? `<div class="tsnote">* Total includes 1 h own-vehicle travel on ${veh.join(', ')}. Lunch: 30 min unpaid each field day.</div>` : '<div class="tsnote">Lunch: 30 min unpaid each field day.</div>'}
+      ${per.days.some(x => pd[x]?.adj) ? `<div class="tsnote">† Total includes time added or taken off by the PI or field director: ${per.days.filter(x => pd[x]?.adj).map(x => `${usd(x)} ${esc(pd[x].notes.join('; '))}`).join('; ')}.</div>` : ''}
       ${trv.length ? `<div class="tsnote">Travel days (set travel time, no lunch): ${trv.join('; ')}.</div>` : ''}
       <div class="tssig"><div>Signature: <span></span></div><div>Total Hours For Payroll Period: <b>${hrs(total)}</b> <small>(${usd(per.start)} - ${usd(per.end)})</small></div></div>
       <div class="tssig"><div>Supervisor’s Signature: <span></span></div></div>
