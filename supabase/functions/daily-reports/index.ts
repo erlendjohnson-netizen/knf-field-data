@@ -361,6 +361,56 @@ async function deliver(sb: any, day: string, mode: string, to: { email: string; 
   return { sent, failed, checks: D.checks.length };
 }
 
+// ---------- UL timesheet reminders ----------
+// UL biweekly payroll: Saturday–Friday periods from 12/23/2023, timesheets due the period's last day (Friday),
+// paid the Friday after (UL's 2026-27 schedule moves two pay dates). Same rules as the app (ulPay in index.html).
+// Reminder emails go out at 8 am the day before the due date and at 8 am on the due date, to the PI(s) and to
+// whoever is "in charge" in that week's plan (or led a field day that week), only in periods with field days.
+const PAY_ANCHOR = '2023-12-23', UL_PAY_OFFICIAL_TO = '2027-07-02', UL_PAY_MOVED: Record<string, string> = { '2026-11-20': '2026-11-25', '2026-12-18': '2026-12-23' };
+const DMS = 864e5, ymdU = (t: number) => new Date(t).toISOString().slice(0, 10), utcD = (d: string) => Date.parse(d + 'T00:00:00Z');
+function payPeriodOf(d: string) { const a = utcD(PAY_ANCHOR), n = Math.floor((utcD(d) - a) / (14 * DMS)), s = a + n * 14 * DMS; return { start: ymdU(s), end: ymdU(s + 13 * DMS) }; }
+function ulPayOf(end: string) {
+  const first = payPeriodOf(end.slice(0, 4) + '-01-01').end;
+  return { pay: UL_PAY_MOVED[end] || ymdU(utcD(end) + 7 * DMS), bw: 'BW' + (Math.floor((utcD(end) - utcD(first)) / (14 * DMS)) + 1), projected: end > UL_PAY_OFFICIAL_TO };
+}
+const escH = (x: string) => String(x).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' } as any)[c]);
+const usdD = (d: string) => { const [y, m, x] = d.split('-'); return `${+m}/${+x}/${y.slice(2)}`; };
+const tminS = (t: string) => { const m = /^(\d{1,2}):(\d{2})/.exec(t || ''); return m ? +m[1] * 60 + +m[2] : null; };
+function crewHoursS(day: any, c: any) {   // same rules as the app's crewHours
+  const adj = Number(c.adj_h) || 0;
+  if (/^travel/.test(day.kind || '') && day.travel_h != null && !c.by_clock) { if (tminS(c.start) == null) return null; return Math.max(0, Number(day.travel_h) + adj); }
+  const s = tminS(c.start), e = tminS(c.end); if (s == null || e == null || e <= s) return null;
+  return Math.max(0, (e - s - 30) / 60 + (c.own_vehicle && !/^travel/.test(day.kind || '') ? 1 : 0) + adj);
+}
+async function timesheetReminder(sb: any) {
+  const today = dayOf(new Date().toISOString()), per = payPeriodOf(today), when = today === shiftDay(per.end, -1) ? 'ts-1' : today === per.end ? 'ts-0' : null;
+  if (!when || hourNow() < 8) return null;
+  const { data: log } = await sb.from('report_log').select('day').eq('mode', when).eq('day', per.end);
+  if (log?.length) return null;
+  const rows = await page(() => sb.from('records').select('id,tbl,data,updated_at').eq('deleted', false).in('tbl', ['fielddays', 'weekplans']));
+  const days = rows.filter((r: any) => r.tbl === 'fielddays' && r.data.date >= per.start && r.data.date <= per.end);
+  if (!days.length) { await sb.from('report_log').upsert({ day: per.end, mode: when, checks_n: 0, sent_at: new Date().toISOString(), sent_to: '', failed: 'no field days this period' }); return { skipped: 'no field days' }; }
+  const mon = ymdU(utcD(today) - ((new Date(utcD(today)).getUTCDay() + 6) % 7) * DMS), plan = rows.find((r: any) => r.tbl === 'weekplans' && r.data.week_start === mon);
+  const leads = new Set<string>(); if (plan?.data.lead) leads.add(plan.data.lead);
+  if (!leads.size) days.filter((r: any) => r.data.date >= mon).forEach((r: any) => r.data.lead && leads.add(r.data.lead));
+  const { data: profs, error } = await sb.from('profiles').select('email,name,role,disabled'); if (error) throw new Error(error.message);
+  const to = (profs || []).filter((p: any) => !p.disabled && p.email && (p.role === 'PI / Co-PI' || leads.has((p.name || '').trim())));
+  const people = new Map<string, { days: number; h: number }>(); let open = 0;
+  for (const r of days) { if (r.data.day_status === 'open') open++; for (const c of r.data.crew || []) { const h = crewHoursS(r.data, c); if (h == null) continue; const o = people.get(c.name) || { days: 0, h: 0 }; people.set(c.name, { days: o.days + 1, h: o.h + h }); } }
+  const u = ulPayOf(per.end), app = 'https://erlendjohnson-netizen.github.io/knf-field-data/#/hours?p=' + per.start;
+  const subject = `KNF timesheets ${u.bw} due ${when === 'ts-0' ? 'TODAY' : 'tomorrow'} (${usdD(per.end)})`;
+  const html = `<p>UL timesheets for pay period <b>${usdD(per.start)} – ${usdD(per.end)}</b> (${u.bw}) are due <b>${when === 'ts-0' ? 'today' : 'tomorrow'}, ${longDay(per.end)}</b>. Pay date ${usdD(u.pay)}${u.projected ? ' (projected)' : ''}.</p>
+    ${open ? `<p style="color:#b00"><b>${open} field day${open > 1 ? 's are' : ' is'} still open.</b> Close ${open > 1 ? 'them' : 'it'} before printing the timesheets.</p>` : ''}
+    <table cellpadding="4" style="border-collapse:collapse;font-size:14px"><tr><th align="left">Name</th><th>Days</th><th>Hours so far</th></tr>
+    ${[...people].sort((a, b) => a[0].localeCompare(b[0])).map(([n, v]) => `<tr><td>${escH(n)}</td><td align="center">${v.days}</td><td align="center">${+v.h.toFixed(2)}</td></tr>`).join('')}</table>
+    <p><a href="${app}">Open the Time tab</a> to check the hours and print each person's UL timesheet.${when === 'ts-1' ? ' Tomorrow is still a work day, so finish it before printing.' : ''}</p>
+    <p style="color:#777;font-size:12px">Sent to the PI and to whoever is in charge in this week's plan in the KNF Field Data app.</p>`;
+  const sent: string[] = [], failed: string[] = [];
+  for (const p of to) { try { await sendMail(p.email, subject, html, []); sent.push(p.email); } catch (e) { failed.push(`${p.email}: ${(e as Error).message}`); } }
+  await sb.from('report_log').upsert({ day: per.end, mode: when, checks_n: days.length, sent_at: new Date().toISOString(), sent_to: sent.join(', '), failed: failed.join('; ') || null });
+  return { sent: sent.length, failed };
+}
+
 // which days are due (cron)
 async function due(sb: any, mode: string) {
   const table = mode === 'test' ? 'records_test' : 'records', since = new Date(Date.now() - 3 * 864e5).toISOString(), today = dayOf(new Date().toISOString());
@@ -396,6 +446,7 @@ Deno.serve(async (req) => {
         await sb.from('report_log').upsert({ day: d.day, mode, checks_n: d.n, sent_at: new Date().toISOString(), sent_to: r.sent.join(', '), failed: r.failed.join('; ') || null });
         done.push({ day: d.day, mode, sent: r.sent.length, failed: r.failed.length });
       }
+      try { const ts = await timesheetReminder(sb); if (ts) done.push({ timesheets: ts }); } catch (e) { done.push({ timesheets_error: (e as Error).message }); }
       return reply({ ok: true, done });
     }
     // from the app: staff only

@@ -2059,7 +2059,7 @@ async function viewSettings() {
       <div class="btns"><button class="btn" id="demo">Load practice data</button><a class="btn sec" href="#/testplan">Test checklist</a>${s.test_only ? '' : '<button class="btn sec" id="tmoff">Leave test mode</button>'}</div>`
       : `<p class="help">Practise or test the app without touching project data. Test mode has its own storage on this device and its own table on the server.</p><div class="btns"><button class="btn sec" id="tmon">Switch to test mode</button></div>`}</div>
     <h3>Reference</h3><div class="btns"><a class="btn sec" href="#/parishes">Parish numbers (ID code key)</a><a class="btn sec" href="#/offline">Offline maps (imagery)</a></div>
-    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.60 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
+    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.61 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
   if ($('#s_rep')) CORE.myProfile().then(p => {
     const cb = $('#s_rep'); if (!cb || !p) return;
     cb.checked = reportsOn(p); cb.disabled = false; $('#s_rep_h').textContent = `Sent to ${p.email}.`;
@@ -4053,6 +4053,10 @@ const dayEditable = r => canLead() && (r.data.day_status === 'open' || isAdmin()
 
 function homeDayLine() {
   if (!canLead()) return '';
+  const due = timesheetDueHTML(); if (due) return due + homeDayLine2();
+  return homeDayLine2();
+}
+function homeDayLine2() {
   const d = todayOpenDay();
   if (d) return `<div class="help" style="margin:0 0 8px">🕘 ${esc(kindLabel(d.data.kind))} open · lead ${esc(d.data.lead)} · <a href="#/hours">Time tab</a></div>`;
   return canLead() ? `<div class="help" style="margin:0 0 8px">🕘 No day started today. <a href="#/hours">Start it in the Time tab</a>.</div>` : '';
@@ -4179,6 +4183,7 @@ async function viewWeekPlan(qs) {
     <div class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><a class="btn sm sec" href="#/week?w=${ymd(utc(ws) - 7 * dayMs)}">‹ Earlier</a><b style="flex:1;text-align:center">Week of ${usd(ws)}</b><a class="btn sm sec" href="#/week?w=${ymd(utc(ws) + 7 * dayMs)}">Later ›</a></div>
     <div class="card grid">
       <div class="f w2"><label>Place (hotel) this week</label><select id="wp_place"><option value=""></option>${placesList().map(r => `<option ${r.data.name === d.place ? 'selected' : ''}>${esc(r.data.name)}</option>`).join('')}</select></div>
+      <div class="f"><label>In charge this week</label><select id="wp_lead"><option value=""></option>${ppl.filter(x => LEAD_ROLES.includes(x.role) || x.name === d.lead || x.name === me()).map(x => `<option ${x.name === (d.lead || (ex ? '' : me())) ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>
       <div class="f"><label>Travel time</label><div class="ro" id="wp_tt">${pr ? hrs(num(pr.data.travel_h)) + ' h one way' : '—'}</div></div>
     </div>
     <h3>Days</h3><div class="card">${days.map(x => `<div class="fdrow"><b style="flex:1">${esc(wd(x))}</b><select data-day="${x}" style="width:auto">${Object.entries(LISTS.day_kind).map(([k, l]) => `<option value="${k}" ${(d.days[x] || 'off') === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>`).join('')}
@@ -4194,7 +4199,7 @@ async function viewWeekPlan(qs) {
   $('#wp_save').onclick = async () => {
     const rec = ex || Object.assign(mk('weekplans', null, {}), { id: await siteUUID('week:' + ws) });
     const prev = get(rec.id); const r = prev && prev !== rec ? prev : rec;
-    r.data = { ...(r.data || {}), week_start: ws, place: $('#wp_place').value, notes: $('#wp_notes').value.trim(),
+    r.data = { ...(r.data || {}), week_start: ws, place: $('#wp_place').value, lead: $('#wp_lead').value, notes: $('#wp_notes').value.trim(),
       days: Object.fromEntries([...document.querySelectorAll('[data-day]')].map(x => [x.dataset.day, x.value])),
       crew: [...document.querySelectorAll('.fdrow[data-n]')].filter(x => $('.wpon', x).checked).map(x => ({ name: x.dataset.n, uid: ppl.find(p => p.name === x.dataset.n)?.uid || null, own_vehicle: $('.wpveh', x).checked })),
       _status: 'complete', _missing: [] };
@@ -4286,6 +4291,25 @@ function payPeriod(dateStr, anchor) {
   const s = a + n * 14 * dayMs; return { start: ymd(s), end: ymd(s + 13 * dayMs), days: Array.from({ length: 14 }, (_, i) => ymd(s + i * dayMs)) };
 }
 const usd = s => { const [y, m, d] = s.split('-'); return `${+m}/${+d}/${y.slice(2)}`; };
+/* UL Lafayette biweekly payroll (students, adjuncts, classified & unclassified staff): two-week periods Saturday–Friday,
+   timesheets due on the period's last day (Friday), paid the Friday after. Payroll numbers BW1… restart each year
+   with the period that holds January 1. UL's published 2026-27 schedule (through 7/2/27) moves two pay dates for
+   holidays; later periods follow the same cycle and are marked "projected" until UL posts the next schedule. */
+const UL_PAY_OFFICIAL_TO = '2027-07-02';
+const UL_PAY_MOVED = { '2026-11-20': '2026-11-25', '2026-12-18': '2026-12-23' };   // period end → pay date
+function ulPay(per) {
+  const end = per.end, y = +end.slice(0, 4), first = payPeriod(y + '-01-01').end;
+  return { due: end, pay: UL_PAY_MOVED[end] || ymd(utc(end) + 7 * dayMs), bw: 'BW' + (Math.floor((utc(end) - utc(first)) / (14 * dayMs)) + 1), projected: end > UL_PAY_OFFICIAL_TO };
+}
+const dueDays = per => Math.round((utc(per.end) - utc(today())) / dayMs);
+function timesheetDueHTML() {   // reminder shown to the PI and field director in the last days of a pay period
+  if (!canLead()) return '';
+  const per = payPeriod(today()), u = ulPay(per), n = dueDays(per);
+  if (n > 3 || !live('fielddays').some(r => per.days.includes(r.data.date))) return '';
+  const open = live('fielddays').filter(r => per.days.includes(r.data.date) && r.data.day_status === 'open' && r.data.date < today());
+  return `<div class="check" style="border-color:var(--warn)">🗓 <b>UL timesheets (${u.bw}) are due ${n === 0 ? 'today' : n === 1 ? 'tomorrow' : 'on ' + new Date(per.end + 'T12:00').toLocaleDateString(undefined, { weekday: 'long' })}, ${usd(u.due)}</b>. Pay date ${usd(u.pay)}.
+    ${open.length ? ` ${open.length} earlier day${open.length > 1 ? 's are' : ' is'} still open: close ${open.length > 1 ? 'them' : 'it'} first.` : ''} <a href="#/hours?p=${per.start}">Print the timesheets</a></div>`;
+}
 function personDays(name, period) {   // that person's entries in a pay period, one per calendar day (two entries on one day are combined)
   const out = {};
   for (const r of live('fielddays')) {
@@ -4300,7 +4324,7 @@ async function viewHours(qs) {
   if (!canLead() && !new URLSearchParams(qs || '').get('mine')) { $('#app').innerHTML = '<div class="check">The Time screens are for the PI and the field director. Ask them about your hours.</div>'; return; }
   if (!canLead()) {   // crew: just their own hours
     const per = payPeriod(today()), mine = personDays(me(), per);
-    $('#app').innerHTML = `<h2>My hours</h2><div class="help">Pay period ${usd(per.start)} – ${usd(per.end)}. Ask the field director if something looks wrong.</div>
+    $('#app').innerHTML = `<h2>My hours</h2><div class="help">Pay period ${usd(per.start)} – ${usd(per.end)} · pay date ${usd(ulPay(per).pay)}${ulPay(per).projected ? ' (projected)' : ''}. Ask the field director if something looks wrong.</div>
       <div class="card"><table class="tgt">${per.days.filter(x => mine[x]).map(x => `<tr><td>${usd(x)}</td><td>${ampm(mine[x].in1)}–${ampm(mine[x].out2 ?? mine[x].out1)}${mine[x].kind && isTravel(mine[x].kind) ? ' (travel)' : ''}</td><td><b>${hrs(mine[x].total)}</b>${mine[x].drive ? ' (incl. 1 h vehicle)' : ''}${mine[x].notes?.length ? ' · ' + esc(mine[x].notes.join('; ')) : ''}</td></tr>`).join('') || '<tr><td class="help">No hours yet this period</td></tr>'}</table></div>`;
     return;
   }
@@ -4320,14 +4344,15 @@ async function viewHours(qs) {
   const ws = weekStart(today()), wp = weekPlan(today()), wdays = Array.from({ length: 7 }, (_, i) => ymd(utc(ws) + i * dayMs));
   const short = k => ({ field: 'Field', travel_out: 'Drive up', travel_back: 'Drive home', off: '—' }[k] || '—');
   $('#app').innerHTML = `<h2>Time</h2>
+    ${timesheetDueHTML()}
     ${fieldDayCardHTML()}
     <h3>This week <span class="sp"></span><a class="btn sm" href="#/week?w=${ws}">${wp ? 'Edit the plan' : 'Plan the week'}</a></h3>
-    <div class="card">${wp ? `<div class="help"><b>${esc(wp.data.place || 'No place set')}</b>${placeByName(wp.data.place) ? ` · travel ${hrs(num(placeByName(wp.data.place).data.travel_h))} h one way` : ''} · ${(wp.data.crew || []).length} people${(wp.data.crew || []).some(c => c.own_vehicle) ? ' · own vehicles: ' + esc(wp.data.crew.filter(c => c.own_vehicle).map(c => c.name).join(', ')) : ''}</div>
+    <div class="card">${wp ? `<div class="help">${wp.data.lead ? `In charge: <b>${esc(wp.data.lead)}</b> · ` : ''}<b>${esc(wp.data.place || 'No place set')}</b>${placeByName(wp.data.place) ? ` · travel ${hrs(num(placeByName(wp.data.place).data.travel_h))} h one way` : ''} · ${(wp.data.crew || []).length} people${(wp.data.crew || []).some(c => c.own_vehicle) ? ' · own vehicles: ' + esc(wp.data.crew.filter(c => c.own_vehicle).map(c => c.name).join(', ')) : ''}</div>
       <div style="overflow-x:auto"><table class="tgt" style="margin-top:6px;font-size:13px"><tr>${wdays.map(x => `<th${x === today() ? ' style="color:var(--acc)"' : ''}>${new Date(x + 'T12:00').toLocaleDateString(undefined, { weekday: 'short' })}</th>`).join('')}</tr><tr>${wdays.map(x => `<td>${short((wp.data.days || {})[x])}</td>`).join('')}</tr></table></div>`
       : '<div class="help">No plan yet. Plan the week to pre-fill each morning: place, crew, own vehicles and travel days.</div>'}</div>
     <div class="btns"><a class="btn sm sec" href="#/places">Travel places &amp; times</a></div>
     <h3>Pay period &amp; UL timesheets</h3>
-    <div class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><a class="btn sm sec" href="#/hours?p=${prev}">‹ Earlier</a><b style="flex:1;text-align:center">Pay period ${usd(per.start)} – ${usd(per.end)}</b><a class="btn sm sec" href="#/hours?p=${next}">Later ›</a></div>
+    <div class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><a class="btn sm sec" href="#/hours?p=${prev}">‹ Earlier</a><b style="flex:1;text-align:center">Pay period ${usd(per.start)} – ${usd(per.end)} · ${ulPay(per).bw}<br><small class="help">Timesheets due ${usd(ulPay(per).due)} · paid ${usd(ulPay(per).pay)}${ulPay(per).projected ? ' (projected)' : ''}</small></b><a class="btn sm sec" href="#/hours?p=${next}">Later ›</a></div>
     <div class="card" style="overflow-x:auto"><table class="tgt"><tr><th>Name</th><th>Days</th><th>Worked</th><th>Own vehicle</th><th>Total</th><th></th></tr>
       ${rows.map(x => `<tr><td><b>${esc(x.n)}</b>${x.open ? ' <span class="badge">day still open</span>' : ''}</td><td>${x.days}</td><td>${hrs(x.worked)}</td><td>${x.drive ? hrs(x.drive) + ' h' : '—'}</td><td><b>${hrs(x.total)}</b></td>
         <td style="white-space:nowrap"><a class="btn sm sec" href="#/hours?p=${per.start}&person=${encodeURIComponent(x.n)}">Days</a> <a class="btn sm" href="#/timesheet?p=${per.start}&n=${encodeURIComponent(x.n)}">UL timesheet</a></td></tr>`).join('') || '<tr><td colspan="6" class="help">No field days in this pay period</td></tr>'}</table></div>
@@ -4365,7 +4390,7 @@ async function viewTimesheet(qs) {
       ${Object.values(pd).some(x => x.double) ? '<div class="check">This person is on two field days on the same date: the times were combined (first in, last out). Check them.</div>' : ''}</div>
     <div class="tsheet">
       <h1>Temporary Part-Time<br>Time Sheet</h1>
-      <div class="tsf">Name: <span>${esc(name)}</span></div><div class="tsf">ULID: <span>${esc(ulid)}</span></div><div class="tsf">Payroll Period: <span>${usd(per.start)} - ${usd(per.end)}</span></div>
+      <div class="tsf">Name: <span>${esc(name)}</span></div><div class="tsf">ULID: <span>${esc(ulid)}</span></div><div class="tsf">Payroll Period: <span>${usd(per.start)} - ${usd(per.end)} (${ulPay(per).bw})</span></div>
       <table class="ts head"><tr><td class="rl"></td>${DAYS.map(x => `<th>${x}</th>`).join('')}</tr></table>
       ${week(0)}${week(1)}
       ${veh.length ? `<div class="tsnote">* Total includes 1 h own-vehicle travel on ${veh.join(', ')}. Lunch: 30 min unpaid each field day.</div>` : '<div class="tsnote">Lunch: 30 min unpaid each field day.</div>'}
