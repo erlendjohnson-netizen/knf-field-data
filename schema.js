@@ -518,12 +518,26 @@ TABLES.daychecks = {
    Lunch (30 min) is always deducted. Feeds the UL Temporary Part-Time Time Sheet. */
 TABLES.fielddays = {
   label: 'Field day', plural: 'Field days', parent: null, mode: 'hours', legacy: null,
-  title: r => `${r.kind === 'travel' ? 'Travel day' : 'Field day'} ${r.date || ''}${r.day_status === 'open' ? ' (open)' : ''}`,
+  title: r => `${/^travel/.test(r.kind || '') ? (r.kind === 'travel_back' ? 'Travel home' : r.kind === 'travel_out' ? 'Travel to the field' : 'Travel day') : 'Field day'} ${r.date || ''}${r.day_status === 'open' ? ' (open)' : ''}`,
   fields: [
     { k: 'date', l: 'Date', t: 'date', req: 1 }, { k: 'kind', l: 'Day type', t: 'text' }, { k: 'lead', l: 'Lead', t: 'text' },
     { k: 'day_status', l: 'Status', t: 'text' }, { k: 'where', l: 'Where', t: 'text' }, { k: 'notes', l: 'Notes', t: 'area', w: 3 },
   ],
 };
+/* Travel places: where the crew stays. travel_h = one-way drive from the starting point (Lafayette) to the hotel;
+   a travel day to or from that place is paid that many hours. */
+TABLES.places = {
+  label: 'Travel place', plural: 'Travel places', parent: null, mode: 'hours', legacy: null,
+  title: r => r.name || 'Place',
+  fields: [{ k: 'name', l: 'Name', t: 'text', req: 1 }, { k: 'from', l: 'Travel from', t: 'text' }, { k: 'travel_h', l: 'Travel time one way (h)', t: 'num', req: 1 }, { k: 'notes', l: 'Notes', t: 'text', w: 2 }],
+};
+/* Week plan: place, crew (and who drives their own vehicle) and what each day is. Starting a day pre-fills from it. */
+TABLES.weekplans = {
+  label: 'Week plan', plural: 'Week plans', parent: null, mode: 'hours', legacy: null,
+  title: r => `Week of ${r.week_start || '?'}${r.place ? ' · ' + r.place : ''}`,
+  fields: [{ k: 'week_start', l: 'Week starting (Monday)', t: 'date', req: 1 }, { k: 'place', l: 'Place', t: 'text' }, { k: 'notes', l: 'Notes', t: 'area', w: 3 }],
+};
+LISTS.day_kind = { field: 'Field day', travel_out: 'Travel to the field', travel_back: 'Travel home', off: 'Day off' };
 LISTS.quad = ['Unknown (find later)'];
 const DISTRICT_CODE = { 'Kisatchie RD': ['KRD', 1], 'Caney RD': ['CRD', 2], 'Vernon Unit': ['VU', 3], 'Evangeline Unit': ['EVU', 4], 'Catahoula RD': ['CAT', 5], 'Winn RD': ['WRD', 6], 'Other': ['OTH', 9] };
 const PARISH = { NA: 'Natchitoches', CL: 'Claiborne', WE: 'Webster', GR: 'Grant', WN: 'Winn', RA: 'Rapides', VN: 'Vernon' };
