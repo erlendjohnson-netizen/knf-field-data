@@ -82,7 +82,7 @@ header{gap:8px}
 @media (max-width:520px){.home{grid-template-columns:1fr}}
 .tile{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;min-height:190px;border-radius:18px;text-decoration:none;color:#fff;font-size:28px;font-weight:800;letter-spacing:.02em;padding:18px;text-align:center}
 .tile span{display:flex;flex-direction:column;align-items:center;gap:4px}.tile svg{width:76px;height:76px}.tile small{font-size:14px;font-weight:500;opacity:.9;letter-spacing:0}
-.tile.field{background:#CE181E}.tile.lab{background:#610B0E}
+.tile.field{background:#CE181E}.tile.time{background:#3d3d3d}.tile.lab{background:#610B0E}
 .tile.bagchk{background:#5d5555;min-height:110px;flex-direction:row;font-size:24px}.tile.bagchk svg{width:56px;height:56px}.tile.bagchk span{display:flex;flex-direction:column;align-items:flex-start;gap:2px}
 .fdrow{display:flex;gap:10px;align-items:center;padding:6px 0;border-top:1px solid var(--line,#ddd)}.fdrow:first-child{border-top:0}
 .fdcard{border:2px solid var(--acc);margin-bottom:10px}.fdtab input[type=time]{min-width:110px}
@@ -173,7 +173,7 @@ table.corners{border-collapse:collapse;width:100%}table.corners th{font-size:12p
   <a href="#/sites" data-t="field"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>Field</a>
   <a href="#/custody" data-t="custody"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M8 8h3v3H8zM13 13h3v3h-3zM13 8h3M8 13v3"/></svg>Custody</a>
   <a href="#/lab" data-t="lab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3"/></svg>Lab</a>
-  <a href="#/hours" data-t="time"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Time</a>
+  <a href="#/hours" data-t="time" id="tab_time" class="hidden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Time</a>
   <a href="#/data" data-t="data"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12a8 8 0 0 1 14-5.3M20 12a8 8 0 0 1-14 5.3"/><path d="M18 3v4h-4M6 21v-4h4"/></svg>Sync</a>
 </nav>
 <a id="testbar" class="testbar hidden" href="#/settings">🧪 TEST MODE: practice data only, kept separate from project data</a>
@@ -2059,7 +2059,7 @@ async function viewSettings() {
       <div class="btns"><button class="btn" id="demo">Load practice data</button><a class="btn sec" href="#/testplan">Test checklist</a>${s.test_only ? '' : '<button class="btn sec" id="tmoff">Leave test mode</button>'}</div>`
       : `<p class="help">Practise or test the app without touching project data. Test mode has its own storage on this device and its own table on the server.</p><div class="btns"><button class="btn sec" id="tmon">Switch to test mode</button></div>`}</div>
     <h3>Reference</h3><div class="btns"><a class="btn sec" href="#/parishes">Parish numbers (ID code key)</a><a class="btn sec" href="#/offline">Offline maps (imagery)</a></div>
-    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.57 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
+    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.58 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
   if ($('#s_rep')) CORE.myProfile().then(p => {
     const cb = $('#s_rep'); if (!cb || !p) return;
     cb.checked = reportsOn(p); cb.disabled = false; $('#s_rep_h').textContent = `Sent to ${p.email}.`;
@@ -3573,6 +3573,7 @@ function viewHome() {
       <a class="tile field" href="#/sites"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg><span>Field<small>Sites &amp; survey areas · STPs · units · levels · bags</small></span></a>
       <a class="tile bagchk" href="#/custody"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/><path d="M15.5 16.5l1.5 1.5 3-3" stroke-width="2"/></svg><span>Artifact custody<small>Scan &amp; look up · move bags &amp; boxes · end-of-day bag check</small></span></a>
       <a class="tile lab" href="#/lab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3"/><path d="M7.5 14h9"/></svg><span>Lab<small>Tabulation · catalogue · final storage</small></span></a>
+      ${canLead() ? `<a class="tile time" href="#/hours"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Time<small>${todayOpenDay() ? esc(kindLabel(todayOpenDay().data.kind)) + ' open · ' : ''}Start &amp; close the day · week plan · travel · UL timesheets</small></span></a>` : ''}
     </div>
     <div class="minis">
       <a class="mini" href="#/scan">▣ Scan a label</a>
@@ -4049,6 +4050,7 @@ function dayLog(r, what) { r.data.log = [...(r.data.log || []), { t: now(), by: 
 const dayEditable = r => canLead() && (r.data.day_status === 'open' || isAdmin());
 
 function homeDayLine() {
+  if (!canLead()) return '';
   const d = todayOpenDay();
   if (d) return `<div class="help" style="margin:0 0 8px">🕘 ${esc(kindLabel(d.data.kind))} open · lead ${esc(d.data.lead)} · <a href="#/hours">Time tab</a></div>`;
   return canLead() ? `<div class="help" style="margin:0 0 8px">🕘 No day started today. <a href="#/hours">Start it in the Time tab</a>.</div>` : '';
@@ -4274,6 +4276,7 @@ function personDays(name, period) {   // that person's entries in a pay period, 
 }
 async function viewHours(qs) {
   setTitle('Time');
+  if (!canLead() && !new URLSearchParams(qs || '').get('mine')) { $('#app').innerHTML = '<div class="check">The Time screens are for the PI and the field director. Ask them about your hours.</div>'; return; }
   if (!canLead()) {   // crew: just their own hours
     const per = payPeriod(today()), mine = personDays(me(), per);
     $('#app').innerHTML = `<h2>My hours</h2><div class="help">Pay period ${usd(per.start)} – ${usd(per.end)}. Ask the field director if something looks wrong.</div>
@@ -4352,6 +4355,7 @@ function render() {
   const seg = path.split('/').filter(Boolean);
   const tab = { sites: 'field', site: 'field', rec: 'field', closed: 'field', closeout: 'field', window: 'field', edit: 'field', new: 'field', lab: 'lab', catalog: 'lab', storage: 'lab', boxlabel: 'custody', c14: 'lab', scan: 'custody', boxes: 'custody', labels: 'custody', daycheck: 'custody', custody: 'custody', fieldday: 'time', hours: 'time', timesheet: 'time', week: 'time', places: 'time', move: 'custody', data: 'data' }[seg[0]] || (seg.length ? '' : 'home');
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.t === tab));
+  $('#tab_time')?.classList.toggle('hidden', !canLead());
   if (scanStream) { scanStream.getTracks().forEach(t => t.stop()); scanStream = null; document.querySelectorAll('.modal').forEach(m => m.remove()); }
   stopLiveGps(); scrollTo(0, 0);
   if (needsSetup() && seg[0] !== 'setup') return viewSetup();
