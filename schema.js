@@ -433,6 +433,34 @@ TABLES.subunits = {
     { k: 'opened', l: 'Opened', t: 'date' }, { k: 'reason', l: 'Why opened', t: 'text', w: 2 }, { k: 'notes', l: 'Notes', t: 'area', w: 3 },
   ],
 };
+/* Surface features visible before digging (rubble piles, chimney falls, piers, wells, depressions...).
+   A centre shot plus an optional outline: GPS shots taken around the edge, or a walked track.
+   The outline is stored as [[lat, lon, accuracy m], ...] in `outline`; `shape` says whether it is a closed area or an open line. */
+LISTS.sf_type = ['Rubble pile (stone)', 'Chimney fall / chimney base', 'Brick scatter / brick pile', 'Pier or foundation stone(s)', 'Foundation outline / wall',
+  'Well', 'Cistern', 'Depression / cellar hole', 'Mound', 'Trash scatter / dump', 'Ditch / trench / berm', 'Road / trace', 'Fence line / post line',
+  'Grave / possible grave: stop and call the PI', 'Other'];
+LISTS.sf_material = ['Sandstone', 'Ironstone', 'Mixed stone', 'Brick', 'Brick and stone', 'Concrete', 'Earth', 'Metal', 'Mixed / other'];
+LISTS.sf_shape = ['Outline (closed area)', 'Line (wall, ditch, road trace)', 'Point only'];
+LISTS.sf_condition = ['Intact / in place', 'Partly disturbed', 'Heavily disturbed / scattered', 'Looted / dug into'];
+TABLES.surffeatures = {
+  label: 'Surface feature', plural: 'Surface features', parent: 'sites', mode: 'field', legacy: null,
+  title: r => `SF${r.sf_no ?? '?'}${r.sf_type ? ' · ' + r.sf_type : ''}`,
+  fields: [
+    { k: 'sf_no', l: 'Surface feature no.', t: 'int', req: 1, help: 'Shown on the map as SF1, SF2…' },
+    { k: 'sf_type', l: 'What is it?', t: 'select', o: 'sf_type', req: 1 },
+    { k: 'sf_type_other', l: 'Other: describe', t: 'text', w: 2, show: r => r.sf_type === 'Other' },
+    { k: 'material', l: 'Material', t: 'select', o: 'sf_material' },
+    { k: 'condition', l: 'Condition', t: 'select', o: 'sf_condition' },
+    { k: 'length_m', l: 'Length (m)', t: 'num' }, { k: 'width_m', l: 'Width (m)', t: 'num' }, { k: 'height_m', l: 'Height / depth (m)', t: 'num' },
+    { k: '_gps', l: 'Centre position', t: 'gps', w: 3 },
+    { k: 'shape', l: 'Map it as', t: 'select', o: 'sf_shape', req: 1 },
+    { k: '_outline', l: 'Outline', t: 'outline', w: 3, show: r => r.shape !== 'Point only' },
+    { k: 'outline_n', l: 'Outline shots', t: 'ro' }, { k: 'outline_len_m', l: 'Perimeter / length (m)', t: 'ro' }, { k: 'outline_area_m2', l: 'Area (m²)', t: 'ro' },
+    { k: 'excavated_as', l: 'Excavated as (unit / feature no.)', t: 'text', ph: 'e.g. TU2, Feature 4' },
+    { k: 'photo', l: 'Photo nos.', t: 'text' },
+    { k: 'description', l: 'Description', t: 'area', w: 3, ph: 'Size and shape, stones dressed or not, mortar, associated artifacts, disturbance' },
+  ],
+};
 TABLES.mappoints = {
   label: 'Point', plural: 'Points', parent: 'sites or excavations', mode: 'field', legacy: null,
   title: r => `${r.kind || 'Point'}${r.label ? ' ' + r.label : ''}`,
@@ -526,6 +554,7 @@ const PHOTO_KINDS = {
   boxes: ['Label', 'Contents', 'Other'],
   tabulation: ['Tray (all artifacts)', 'Other'],
   historic_tabulation: ['Tray (all artifacts)', 'Other'],
+  surffeatures: ['Overview', 'Plan view (top down)', 'Detail', 'Other'],
   features: ['Plan view (top down)', 'Bisect / profile', 'Field drawing', 'Overview', 'Other'],
   samples: ['In situ', 'Other'],
   lithic_tools: ['Obverse', 'Reverse', 'Edge/profile', 'Other'],

@@ -152,6 +152,7 @@ table.corners{border-collapse:collapse;width:100%}table.corners th{font-size:12p
 .sitemap .m-plan{fill:none;stroke:#33507a;stroke-width:.35%}.plancard{border:2px dashed #33507a;margin:8px 0}.plancard b.t{display:block;font-size:17px;margin-bottom:4px}.badge.planned{background:#e8eef7;color:#33507a}details.tr{background:var(--card);border:1px solid var(--line);border-radius:10px;margin:6px 0;padding:6px 10px}details.tr summary{cursor:pointer;padding:6px 0}
 .sitemap .m-stp{fill:var(--card);stroke:var(--ink);stroke-width:.25%}.sitemap .m-stp.pos{fill:#CE181E;stroke:#610B0E}
 .sitemap .m-unit{fill:#0097A7;stroke:#0A0203;stroke-width:.2%}.sitemap .m-pt{fill:#ffcc00;stroke:#0A0203;stroke-width:.2%}
+.sitemap .m-sf{fill:rgba(120,72,24,.28);stroke:#6b3d12;stroke-width:.35%}.sitemap .m-sfl{fill:none;stroke:#6b3d12;stroke-width:.6%}.sitemap .m-sfv{fill:#6b3d12}.sitemap .m-sfc{fill:#a0612a;stroke:#0A0203;stroke-width:.2%}
 .sitemap .m-bnd{fill:#610B0E}.sitemap .m-bndline{fill:rgba(206,24,30,.06);stroke:#610B0E;stroke-dasharray:1% .6%;stroke-width:.3%}
 .sitemap .m-reg circle{fill:none;stroke:#367075;stroke-width:.3%}.sitemap .m-reg path{stroke:#367075;stroke-width:.3%}
 .sitemap .m-lab{fill:var(--ink);font-family:system-ui,sans-serif}.sitemap .m-bar{stroke:var(--ink);stroke-width:.6%}.sitemap .m-n{fill:var(--ink)}
@@ -343,6 +344,7 @@ function compute(tbl, d, ctx) {
     d.volume_l = area != null && d.excdepth !== '' ? +(area * d.excdepth * 10).toFixed(1) : '';
   }
   if (tbl === 'excavations' && ctx.self && isUnit(d)) d.number_of_eu = subsOf(ctx.self.id).length;
+  if (tbl === 'surffeatures') { const st = outlineStats(d); d.outline_n = st.n || null; d.outline_len_m = st.len; d.outline_area_m2 = st.area; }
   if (tbl === 'mappoints') {
     const m = String(d.corner || '').match(/\((-?[\d.]+), (-?[\d.]+)\)/);
     d.local_x = d.kind === 'Unit corner' && m ? +m[1] : null; d.local_y = d.kind === 'Unit corner' && m ? +m[2] : null;
@@ -522,6 +524,76 @@ function gpsCapture(box, d, onDone) {
 function renderGps(box, d) {
   ['utme', 'utmn', 'utmzone', 'gps_acc_m'].forEach(k => { const i = box.querySelector(`[data-g=${k}]`); if (i) i.value = d[k] ?? ''; });
   $('.gpsinfo', box).innerHTML = d.lat != null ? `${d.lat}, ${d.lon} · ±${d.gps_acc_m ?? '?'} m · ${esc(d.gps_source || '')}${d.gps_entry === 'typed' ? ' (typed in)' : ''} · ${d.gps_time ? new Date(d.gps_time).toLocaleString() : ''}` : 'No position yet';
+}
+
+/* ================= outlines (surface features) ================= */
+const isClosedShape = d => !d.shape || String(d.shape).startsWith('Outline');
+function outlineUTM(d) { return (Array.isArray(d.outline) ? d.outline : []).map(p => toUTM(p[0], p[1], 15)); }
+function outlineStats(d) {
+  const u = outlineUTM(d), n = u.length, closed = isClosedShape(d);
+  let len = 0; for (let i = 1; i < n; i++) len += Math.hypot(u[i].e - u[i - 1].e, u[i].n - u[i - 1].n);
+  let area = null;
+  if (closed && n >= 3) { len += Math.hypot(u[0].e - u[n - 1].e, u[0].n - u[n - 1].n); let a = 0; for (let i = 0; i < n; i++) { const j = (i + 1) % n; a += u[i].e * u[j].n - u[j].e * u[i].n; } area = Math.abs(a) / 2; }
+  return { n, len: n >= 2 ? +len.toFixed(1) : null, area: area != null ? +area.toFixed(1) : null };
+}
+function outlineSVG(d) {
+  const u = outlineUTM(d); if (!u.length) return '';
+  const c = d.lat != null ? toUTM(d.lat, d.lon, 15) : null, all = c ? u.concat([c]) : u;
+  let x0 = Math.min(...all.map(p => p.e)), x1 = Math.max(...all.map(p => p.e)), y0 = Math.min(...all.map(p => p.n)), y1 = Math.max(...all.map(p => p.n));
+  const span = Math.max(x1 - x0, y1 - y0, 4), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, half = span / 2 * 1.15; x0 = cx - half; y1 = cy + half;
+  const W = half * 2, r = W / 70, P = p => `${(p.e - x0).toFixed(2)},${(y1 - p.n).toFixed(2)}`, closed = isClosedShape(d) && u.length >= 3;
+  return `<svg class="sitemap" viewBox="0 0 ${W} ${W}" style="max-height:220px;margin-top:6px">
+    ${closed ? `<polygon points="${u.map(P).join(' ')}" class="m-sf"/>` : `<polyline points="${u.map(P).join(' ')}" class="m-sfl"/>`}
+    ${u.map(p => `<circle cx="${P(p).split(',')[0]}" cy="${P(p).split(',')[1]}" r="${r}" class="m-sfv"/>`).join('')}
+    ${c ? `<path d="M${c.e - x0 - r * 2} ${y1 - c.n}h${r * 4}M${c.e - x0} ${y1 - c.n - r * 2}v${r * 4}" class="m-bar"/>` : ''}
+    <g transform="translate(${W * 0.05} ${W * 0.94})"><path d="M0 0h${[1, 2, 5, 10, 20, 50].find(b => b > W / 6) || 50}" class="m-bar"/></g></svg>
+    <div class="help">Scale bar ${[1, 2, 5, 10, 20, 50].find(b => b > W / 6) || 50} m · grid north up · + = centre shot</div>`;
+}
+let outlineWalk = null;
+function bindOutline(box, d, form, onChange) {
+  const q = k => box.querySelector(`[data-o="${k}"]`), live = q('live');
+  const src = () => form.querySelector('[data-gps] .gpssrc')?.value || S.settings.gps_source;
+  const draw = () => {
+    const st = outlineStats(d); d.outline_n = st.n || null; d.outline_len_m = st.len; d.outline_area_m2 = st.area;
+    q('n').textContent = `${st.n} shot${st.n === 1 ? '' : 's'}${st.len != null ? ' · ' + st.len + ' m' : ''}${st.area != null ? ' · ' + st.area + ' m²' : ''}`;
+    q('svg').innerHTML = outlineSVG(d); onChange && onChange();
+  };
+  const add = (lat, lon, acc) => { (d.outline = Array.isArray(d.outline) ? d.outline : []).push([+lat.toFixed(8), +lon.toFixed(8), +acc.toFixed(2)]); d.outline_src = src(); d.outline_time = now(); S.formDirty = true; draw(); };
+  const stopWalk = async () => { if (!outlineWalk) return; LIVE.subs.delete(outlineWalk.fn); try { await outlineWalk.lock?.release(); } catch (e) { } outlineWalk = null; q('walk').textContent = '🚶 Walk the edge'; live.textContent = 'Walk stopped.'; };
+  q('shot').onclick = () => {
+    if (!navigator.geolocation) { live.textContent = 'This device has no location access.'; return; }
+    if (outlineWalk) stopWalk();
+    const secs = Math.min(+S.settings.gps_secs || 10, 5), fixes = [], t0 = Date.now(), btn = q('shot'); btn.disabled = true; live.textContent = 'Averaging…';
+    const fn = (f, err) => { if (err) { LIVE.subs.delete(fn); btn.disabled = false; live.textContent = gpsErrText(err); gpsHelp(err, () => btn.click(), src()); return; } fixes.push(f); };
+    ensureLive(); LIVE.subs.add(fn); if (LIVE.last && Date.now() - LIVE.last.rt < 3000) fixes.push(LIVE.last);
+    const samp = setInterval(() => { if (LIVE.last && Date.now() - LIVE.last.rt < 3000 && fixes[fixes.length - 1] !== LIVE.last) fixes.push(LIVE.last); }, 1000);
+    setTimeout(() => {
+      clearInterval(samp); LIVE.subs.delete(fn); btn.disabled = false;
+      if (!fixes.length) { live.textContent = 'No position received.'; gpsHelp('none', () => btn.click(), src()); return; }
+      const best = fixes.filter(f => f.acc <= Math.min(...fixes.map(x => x.acc)) * 1.5), acc = Math.min(...best.map(f => f.acc));
+      if (acc >= 50) { live.textContent = `Position too rough for an outline (±${Math.round(acc)} m): not added.`; return; }
+      add(best.reduce((a, f) => a + f.lat, 0) / best.length, best.reduce((a, f) => a + f.lon, 0) / best.length, acc);
+      live.textContent = `Shot ${d.outline.length} added (±${acc.toFixed(2)} m${acc > srcInfo(src()).warn ? ': rougher than expected for this receiver' : ''}).`;
+    }, secs * 1000);
+  };
+  q('walk').onclick = async () => {
+    if (outlineWalk) return stopWalk();
+    if (!navigator.geolocation) { live.textContent = 'This device has no location access.'; return; }
+    let lock = null; try { lock = await navigator.wakeLock?.request('screen'); } catch (e) { }
+    const fn = (f, err) => {
+      if (!document.body.contains(box)) { LIVE.subs.delete(fn); try { outlineWalk?.lock?.release(); } catch (e) { } outlineWalk = null; return; }
+      if (err) { live.textContent = gpsErrText(err); return; }
+      if (f.acc > Math.max(5, srcInfo(src()).warn * 3)) { live.textContent = `Walking · waiting for a better fix (±${f.acc.toFixed(1)} m)…`; return; }
+      const pts = outlineUTM(d), last = pts[pts.length - 1], here = toUTM(f.lat, f.lon, 15), step = Math.max(1, Math.min(f.acc, 3));
+      if (!last || Math.hypot(here.e - last.e, here.n - last.n) >= step) add(f.lat, f.lon, f.acc);
+      live.textContent = `Walking · ${d.outline?.length || 0} shots · ±${f.acc.toFixed(2)} m · tap Stop when you are back at the start`;
+    };
+    outlineWalk = { fn, lock }; q('walk').textContent = '⏹ Stop walking'; live.textContent = 'Walking · waiting for position…';
+    ensureLive(); LIVE.subs.add(fn);
+  };
+  q('undo').onclick = () => { if (Array.isArray(d.outline) && d.outline.length) { d.outline.pop(); S.formDirty = true; draw(); } };
+  q('clear').onclick = async () => { if (!d.outline?.length) return; if (await ask(`Delete all ${d.outline.length} outline shots?`, 'Delete')) { stopWalk(); d.outline = []; S.formDirty = true; draw(); } };
+  draw();
 }
 
 /* ================= live GPS readout ================= */
@@ -748,6 +820,11 @@ function sitePointsUTM(siteId) {
   const out = [], u = d => d.utme != null && d.utmn != null ? { e: +d.utme, n: +d.utmn } : d.lat != null ? (x => ({ e: x.e, n: x.n }))(toUTM(d.lat, d.lon)) : null;
   for (const e of kids(siteId, 'excavations')) { if (e.data.planned) { if (e.data.target_e != null) out.push({ e: +e.data.target_e, n: +e.data.target_n, kind: 'Planned', label: '', id: e.id }); continue; } const p = u(e.data); if (p) out.push({ ...p, kind: e.data.excavation_type, label: TABLES.excavations.title(e.data), id: e.id, pos: !!e.data.positive }); }
   for (const m of live('mappoints').filter(m => m.site === siteId)) { const p = u(m.data); if (p) out.push({ ...p, kind: m.data.kind, label: m.data.label || m.data.kind, id: m.id }); }
+  for (const f of live('surffeatures').filter(r => r.site === siteId)) {
+    const ol = outlineUTM(f.data), p = u(f.data) || (ol.length ? { e: ol.reduce((a, q) => a + q.e, 0) / ol.length, n: ol.reduce((a, q) => a + q.n, 0) / ol.length } : null);
+    ol.forEach(q => out.push({ ...q, kind: '_sfv' }));   // only used to fit the map extent
+    if (p) out.push({ ...p, kind: 'Surface feature', label: 'SF' + (f.data.sf_no ?? '?'), id: f.id });
+  }
   const s = get(siteId), reg = s && REG.by.get(s.data.sitename);
   if (reg && reg.e != null) {
     const fld = out.length ? { e: out.reduce((a, p) => a + p.e, 0) / out.length, n: out.reduce((a, p) => a + p.n, 0) / out.length } : null;
@@ -771,6 +848,8 @@ function siteMapSVG(siteId) {
     if (p.kind === 'STP') return `<circle ${link} cx="${x}" cy="${y}" r="${r}" class="m-stp${p.pos ? ' pos' : ''}"/>`;
     if (p.kind === 'TP' || p.kind === 'Unit') return `<rect ${link} x="${x - r * 1.2}" y="${y - r * 1.2}" width="${r * 2.4}" height="${r * 2.4}" class="m-unit"/>`;
     if (p.kind === 'Recorded location') return `<g class="m-reg"><circle cx="${x}" cy="${y}" r="${r * 2}"/><path d="M${x - r * 2.6} ${y}h${r * 5.2}M${x} ${y - r * 2.6}v${r * 5.2}"/></g>`;
+    if (p.kind === '_sfv') return '';
+    if (p.kind === 'Surface feature') return `<rect ${link} x="${x - r}" y="${y - r}" width="${r * 2}" height="${r * 2}" transform="rotate(45 ${x} ${y})" class="m-sfc"/>`;
     if (p.kind === 'Boundary') return `<path ${link} d="M${x} ${y - r * 1.3}L${x + r * 1.3} ${y}L${x} ${y + r * 1.3}L${x - r * 1.3} ${y}Z" class="m-bnd"/>`;
     return `<path ${link} d="M${x} ${y - r * 1.5}L${x + r * 1.3} ${y + r}L${x - r * 1.3} ${y + r}Z" class="m-pt"/>`;
   };
@@ -780,11 +859,12 @@ function siteMapSVG(siteId) {
       <button class="btn sm sec" data-zoom="0.5" aria-label="Zoom in">＋</button><button class="btn sm sec" data-zoom="2" aria-label="Zoom out">－</button><button class="btn sm sec" data-zoom="1" aria-label="Fit">Fit</button><a class="btn sm sec" href="#/offline">Offline maps</a></div>
     <svg class="sitemap${imgs ? ' withimg' : ''}" viewBox="0 0 ${W} ${W}" preserveAspectRatio="xMidYMid meet">${imgs}
     ${bnd.length > 2 ? `<polygon points="${bnd.map(p => `${p.e - x0},${Y(p.n)}`).join(' ')}" class="m-bndline"/>` : ''}
+    ${live('surffeatures').filter(f => f.site === siteId).map(f => { const ol = outlineUTM(f.data); if (ol.length < 2 || f.data.shape === 'Point only') return ''; const pts = ol.map(q => `${q.e - x0},${Y(q.n)}`).join(' '); return isClosedShape(f.data) && ol.length >= 3 ? `<polygon data-go="${f.id}" points="${pts}" class="m-sf"/>` : `<polyline data-go="${f.id}" points="${pts}" class="m-sfl"/>`; }).join('')}
     ${pts.map(sym).join('')}
-    ${pts.filter(p => p.kind !== 'Recorded location').map(p => `<text x="${p.e - x0 + r * 1.6}" y="${Y(p.n) - r * 0.6}" style="font-size:${fs}px" class="m-lab">${esc(p.label)}</text>`).join('')}
+    ${pts.filter(p => p.kind !== 'Recorded location' && p.kind !== '_sfv').map(p => `<text x="${p.e - x0 + r * 1.6}" y="${Y(p.n) - r * 0.6}" style="font-size:${fs}px" class="m-lab">${esc(p.label)}</text>`).join('')}
     <g transform="translate(${W * 0.05} ${W * 0.94})"><path d="M0 0h${bar}" class="m-bar"/><text x="${bar / 2}" y="${-fs * 0.4}" style="font-size:${fs}px" class="m-lab" text-anchor="middle">${bar} m</text></g>
     <g transform="translate(${W * 0.93} ${W * 0.09})"><path d="M0 ${-fs * 1.4}L${fs * 0.5} ${fs * 0.2}L0 ${-fs * 0.2}L${-fs * 0.5} ${fs * 0.2}Z" class="m-n"/><text y="${fs * 1.2}" style="font-size:${fs}px" text-anchor="middle" class="m-lab">N</text></g>
-  </svg>${pts.farReg ? `<div class="check">The recorded location of this site is ${(pts.farReg / 1000).toFixed(1)} km from the points taken here. Check you are at the right site.</div>` : ''}<div class="help">● STP (filled = positive) · ○ planned STP · ■ unit · ▲ point · ◆ boundary · ⊕ recorded site location. UTM 15N grid north. Tap a symbol to open it.${layer !== 'plain' ? ' Imagery: USGS (shown when online or saved under Offline maps).' : ''}</div>`;
+  </svg>${pts.farReg ? `<div class="check">The recorded location of this site is ${(pts.farReg / 1000).toFixed(1)} km from the points taken here. Check you are at the right site.</div>` : ''}<div class="help">● STP (filled = positive) · ○ planned STP · ■ unit · ▲ point · ◆ boundary · ◆ brown = surface feature (shaded outline) · ⊕ recorded site location. UTM 15N grid north. Tap a symbol to open it.${layer !== 'plain' ? ' Imagery: USGS (shown when online or saved under Offline maps).' : ''}</div>`;
 }
 
 /* ================= forms ================= */
@@ -808,6 +888,12 @@ function fieldHTML(f, v, d) {
         <div class="f"><label>Accuracy (m)</label><input data-g="gps_acc_m" inputmode="decimal"></div>
       </div><div class="help">Typed coordinates are kept as entered (lat/lon are only stored from a capture).</div></div>`;
   }
+  if (f.t === 'outline') return h + `<div class="f${w}${hid}" data-k="${f.k}"><div class="gps" data-outline>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="flex:1">Outline / track</b><span class="badge" data-o="n">0 shots</span></div>
+      <div class="help">Stand on the edge and tap <b>Add a shot</b> at each corner or bend (best with the Emlid), or tap <b>Walk the edge</b> and walk slowly around it: a shot is added every metre or so. Keep the screen on while walking. Uses the GPS source chosen above.</div>
+      <div class="btns" style="margin:6px 0"><button type="button" class="btn sm" data-o="shot">📍 Add a shot</button><button type="button" class="btn sm sec" data-o="walk">🚶 Walk the edge</button>
+        <button type="button" class="btn sm sec" data-o="undo">↶ Undo last</button><button type="button" class="btn sm sec bad" data-o="clear">Clear</button></div>
+      <div class="live" data-o="live"></div><div data-o="svg"></div></div><div class="msg"></div></div>`;
   if (f.t === 'qr') return h + `<div class="f${w}${hid}" data-k="${f.k}"><label for="${id}">${esc(f.l)}${req}</label><div class="qrrow"><input id="${id}" value="${esc(v ?? '')}" placeholder="Scan or type B-XXXXXX" autocapitalize="characters" autocomplete="off"><button type="button" class="btn sm" data-scan="${id}">Scan</button></div>${help}<div class="msg"></div></div>`;
   if (f.t === 'corners') {
     const cell = k => `<input data-c="${k}" inputmode="decimal" value="${esc(d?.[k] ?? '')}">`;
@@ -891,6 +977,7 @@ function validate(tbl, d, rec) {
     if (f.t === 'munsell' && v && !/^(\d+(\.\d+)?(YR|Y|R|GY|G|BG|B|PB|P|RP)|N|GLEY ?[12]) ?\d+(\.\d+)?\/\d+(\.\d+)?$/.test(v)) warns[f.k] = 'Check format, e.g. 10YR 4/3';
   }
   const sib = (key, list) => list.filter(r => r.id !== rec.id && String(r.data[key] ?? '') === String(d[key] ?? '') && d[key] != null && d[key] !== '');
+  if (tbl === 'surffeatures' && d.sf_no != null && d.sf_no !== '' && live('surffeatures').some(r => r.id !== rec.id && r.site === rec.site && String(r.data.sf_no) === String(d.sf_no))) errs.sf_no = 'That number is already used at this site';
   if (tbl === 'sites') {
     if (d.site_code && !/^\d{6}$/.test(d.site_code)) errs.site_code = '6 digits (parish no. + site no.)';
     if (live('sites').some(r => r.id !== rec.id && r.data.site_code === d.site_code && d.site_code)) errs.site_code = 'Code already used by another site';
@@ -1112,6 +1199,12 @@ function completeness(rec, d) {
     if (d.feature && !featuresOfLevel(rec).length) m.push(FEAT_MISS);
     if (d.soil_sample && !(Array.isArray(d.soil_qrs) && d.soil_qrs.length) && !live('samples').some(x => x.data.level_id === rec.id && x.data.qr && !/^Radiocarbon/.test(x.data.sample_type || ''))) m.push(SOIL_MISS);
     if (d.carbon_sample && !(Array.isArray(d.c14_qrs) && d.c14_qrs.length) && !live('samples').some(x => x.data.level_id === rec.id && x.data.qr && /^Radiocarbon/.test(x.data.sample_type || ''))) m.push(C14_MISS);
+  }
+  if (t === 'surffeatures') {
+    if (d.sf_type === 'Other') need('sf_type_other', 'Other: describe');
+    const n = Array.isArray(d.outline) ? d.outline.length : 0, minN = isClosedShape(d) ? 3 : 2;
+    if (d.lat == null && blank(d.utme) && n < minN) { LABELKEY['Position: a centre shot or an outline'] = '_gps'; m.push('Position: a centre shot or an outline'); }
+    if (d.shape && d.shape !== 'Point only' && n > 0 && n < minN) { LABELKEY[`Outline: at least ${minN} shots`] = '_outline'; m.push(`Outline: at least ${minN} shots`); }
   }
   if (t === 'bags') need('contents', 'Contents');
   if (t === 'mappoints') { if (d.lat == null && blank(d.utme)) m.push('GPS position'); if (d.kind === 'Unit corner') need('corner', 'Which corner'); }
@@ -1343,6 +1436,7 @@ function defaults(tbl, parentId) {
     else { const exc = p; d.excavation_method = exc?.data.excavation_type === 'STP' ? 'Shovel' : 'Shovel/Trowel'; d.screen = '1/4 in'; }
   }
   if (tbl === 'bags') { d.bag_no = nextNum(live('bags').filter(r => r.site === siteId), 'bag_no'); d.date = today(); d.contents = 'Prehistoric artifacts'; }
+  if (tbl === 'surffeatures') { const sibs = live('surffeatures').filter(r => r.site === siteId).sort((a, b) => a.created_at > b.created_at ? 1 : -1), last = sibs[sibs.length - 1]; d.sf_no = nextNum(sibs, 'sf_no'); d.shape = last?.data.shape || 'Outline (closed area)'; if (last) { d.sf_type = last.data.sf_type; d.material = last.data.material; } }
   if (tbl === 'features') { d.featurnumbersite = nextNum(live('features').filter(r => r.site === siteId), 'featurnumbersite'); }
   if (tbl === 'samples') { d.sample_type = S._newSample || 'Radiocarbon (AMS)'; d.sample_number = nextNum(live('samples').filter(r => r.site === siteId), 'sample_number'); }
   if (TABLES[tbl].mode === 'lab') {
@@ -1422,7 +1516,7 @@ function formView(rec, isNew, opts = {}) {
   d = compute(rec.tbl, d, ctx());
   setTitle((isNew ? 'New ' : '') + def.label);
   const lists = [...new Set(fields.filter(f => f.t === 'combo').map(f => f.o))].map(o => `<datalist id="l_${o}">${LISTS[o].map(x => `<option value="${esc(x)}">`).join('')}</datalist>`).join('');
-  const hasNext = ['levels', 'mappoints', 'lithic_tools', 'prehistoric_ceramics', 'exotic_lithics', 'ground_stone', 'historic_artifacts'].includes(rec.tbl);
+  const hasNext = ['levels', 'mappoints', 'surffeatures', 'lithic_tools', 'prehistoric_ceramics', 'exotic_lithics', 'ground_stone', 'historic_artifacts'].includes(rec.tbl);
   const isExc = rec.tbl === 'excavations';
   $('#app').innerHTML = `${parent ? crumbs(parent) : rec.tbl === 'sites' ? '<div class="crumbs"><a href="#/sites">Sites &amp; areas</a></div>' : ''}
     <h2>${isNew ? 'New ' + esc(def.label.toLowerCase()) : esc(def.title(d))} ${statusBadge(rec)}</h2>
@@ -1515,6 +1609,8 @@ function formView(rec, isNew, opts = {}) {
     showMsgs(form, v, true); markNeeded(form, miss);
   };
   bindPhotos($('[data-photos]', form), rec, () => refresh());
+  const obox = $('[data-outline]', form);
+  if (obox) { bindOutline(obox, d, form, () => refresh()); form.addEventListener('change', e => { if (e.target.id === 'f_shape') { d.shape = e.target.value; bindOutline(obox, d, form, () => refresh()); } }, true); }
   if (rec.tbl === 'sites') {
     fillSiteList(form);
     const setSel = (k, v) => { const el = $('#f_' + k, form); if (!el || !v) return; if (![...el.options].some(o => o.value === v)) el.add(new Option(v, v)); el.value = v; };
@@ -1740,6 +1836,8 @@ function viewSite(id) {
     <h3>Site map <span class="sp"></span><a class="btn sm" href="#/new/mappoints/${id}">+ Take a point</a></h3>
     <div class="card">${siteMapSVG(id)}</div>
     ${kids(id, 'mappoints').length ? `<h3>Points</h3><div class="list">${kids(id, 'mappoints').sort((a, b) => a.created_at > b.created_at ? 1 : -1).map(m => rowHTML(m, `<small>${m.data.utme != null ? `${m.data.utme} E, ${m.data.utmn} N · ±${esc(m.data.gps_acc_m ?? '?')} m` : 'no position'}${m.data.notes ? ' · ' + esc(m.data.notes) : ''}</small>`)).join('')}</div>` : ''}
+    <h3>Surface features <span class="sp"></span><a class="btn sm" href="#/new/surffeatures/${id}">+ Surface feature</a></h3>
+    <div class="list">${live('surffeatures').filter(r => r.site === id).sort((a, b) => (num(a.data.sf_no) || 0) - (num(b.data.sf_no) || 0)).map(f => rowHTML(f, `<small>${[f.data.material, f.data.outline_n ? `outline ${f.data.outline_n} shots${f.data.outline_area_m2 != null ? ' · ' + f.data.outline_area_m2 + ' m²' : f.data.outline_len_m != null ? ' · ' + f.data.outline_len_m + ' m' : ''}` : (f.data.lat != null || f.data.utme != null) ? 'centre shot only' : 'no position', f.data.gps_acc_m != null ? '±' + f.data.gps_acc_m + ' m' : ''].filter(Boolean).map(esc).join(' · ')}</small>`)).join('') || '<div class="empty">None yet: rubble piles, chimney falls, piers, wells, depressions…</div>'}</div>
     <h3>Features</h3><div class="list">${feats.map(f => rowHTML(f, `<small>${esc(get(f.parent) ? TABLES.excavations.title(get(f.parent).data) : '')}</small>`)).join('') || '<div class="empty">None</div>'}</div>
     <h3>Samples</h3><div class="list">${samps.map(f => rowHTML(f, `<small>${esc(get(f.parent) ? TABLES.excavations.title(get(f.parent).data) : '')}${f.data.depth != null ? ' · ' + f.data.depth + ' cmbs' : ''}</small>`)).join('') || '<div class="empty">None</div>'}</div>`;
 }
@@ -1960,7 +2058,7 @@ async function viewSettings() {
       <div class="btns"><button class="btn" id="demo">Load practice data</button><a class="btn sec" href="#/testplan">Test checklist</a>${s.test_only ? '' : '<button class="btn sec" id="tmoff">Leave test mode</button>'}</div>`
       : `<p class="help">Practise or test the app without touching project data. Test mode has its own storage on this device and its own table on the server.</p><div class="btns"><button class="btn sec" id="tmon">Switch to test mode</button></div>`}</div>
     <h3>Reference</h3><div class="btns"><a class="btn sec" href="#/parishes">Parish numbers (ID code key)</a><a class="btn sec" href="#/offline">Offline maps (imagery)</a></div>
-    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.55 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
+    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.56 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
   if ($('#s_rep')) CORE.myProfile().then(p => {
     const cb = $('#s_rep'); if (!cb || !p) return;
     cb.checked = reportsOn(p); cb.disabled = false; $('#s_rep_h').textContent = `Sent to ${p.email}.`;
@@ -3864,14 +3962,15 @@ function provenience(r) {
 }
 function tableCSV(t) {
   const def = TABLES[t], recs = live(t);
-  const extra = (t === 'excavations' || t === 'mappoints') ? ['lat', 'lon', 'utmzone', 'utme', 'utmn', 'gps_acc_m', 'gps_n', 'gps_time', 'gps_source', 'gps_entry', 'datum', 'elev_m'] : [];
-  const fk = def.fields.filter(f => f.t !== 'gps').map(f => f.k);
+  const extra = (t === 'excavations' || t === 'mappoints' || t === 'surffeatures') ? ['lat', 'lon', 'utmzone', 'utme', 'utmn', 'gps_acc_m', 'gps_n', 'gps_time', 'gps_source', 'gps_entry', 'datum', 'elev_m'] : [];
+  const fk = def.fields.filter(f => f.t !== 'gps' && f.t !== 'outline').map(f => f.k).concat(t === 'surffeatures' ? ['outline_wkt'] : []);
   const provK = { sites: [], excavations: ['sitename'], levels: ['sitename', 'excavation_uuid', 'excavationid', 'excavation_name'] }[t]
     || ['sitename', 'excavation_uuid', 'excavationid', 'excavation_name', 'level_uuid', 'levelid', 'excavation_unit', 'levelno', 'top_cm', 'bottom_cm'];
   const head = ['uuid', 'parent_uuid', ...provK, ...[...new Set([...fk, ...extra])].filter(k => !provK.includes(k)), 'record_status', 'missing_items', 'created_by', 'created_at', 'updated_by', 'updated_at'];
   const lines = [head.join(',')];
   for (const r of recs) {
-    const pv = provenience(r), row = { uuid: r.id, parent_uuid: r.parent, ...pv, ...r.data, record_status: r.data._status || '', missing_items: (r.data._missing || []).join('; '), created_by: r.created_by, created_at: r.created_at, updated_by: r.updated_by, updated_at: r.updated_at };
+    const ol = t === 'surffeatures' && Array.isArray(r.data.outline) && r.data.outline.length >= 2 ? r.data.outline : null, wkt = ol ? (isClosedShape(r.data) && ol.length >= 3 ? `POLYGON((${ol.concat([ol[0]]).map(q => q[1] + ' ' + q[0]).join(', ')}))` : `LINESTRING(${ol.map(q => q[1] + ' ' + q[0]).join(', ')})`) : '';
+    const pv = provenience(r), row = { uuid: r.id, parent_uuid: r.parent, ...pv, ...r.data, outline_wkt: wkt, record_status: r.data._status || '', missing_items: (r.data._missing || []).join('; '), created_by: r.created_by, created_at: r.created_at, updated_by: r.updated_by, updated_at: r.updated_at };
     lines.push(head.map(k => csvCell(row[k])).join(','));
   }
   return '﻿' + lines.join('\r\n');
@@ -3955,7 +4054,7 @@ function fieldDayCardHTML() {
 }
 // shown at the top of fieldwork forms when nobody has started the day (a reminder, not a block: phones are often offline)
 function fieldDayNotice(tbl, isNew) {
-  if (!isNew || !['sites', 'excavations', 'levels', 'mappoints', 'bags', 'features', 'samples'].includes(tbl) || todayOpenDay()) return '';
+  if (!isNew || !['sites', 'excavations', 'levels', 'mappoints', 'surffeatures', 'bags', 'features', 'samples'].includes(tbl) || todayOpenDay()) return '';
   return `<div class="check">🕘 <b>No field day open today.</b> ${canLead() ? '<a href="#/fieldday/new">Start the day</a> so everyone’s hours are recorded.' : 'Ask Donny or Erlend to start it on their phone (if it was started, sync to see it).'}</div>`;
 }
 
