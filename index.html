@@ -305,7 +305,7 @@ const now = () => new Date().toISOString();
 const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
 const pad = (n, w) => String(n ?? '').padStart(w, '0');
 const me = () => S.settings.name || S.session?.email || 'unknown';
-const DEF = { name: '', role: '', level_cm: 10, gps_secs: 10, gps_max_acc: 2, gps_source: 'Phone/tablet built-in GPS', datum: 'WGS84 / ITRF (device)', theme: 'auto', scan_sound: 'on', scan_input: 'auto', sb_url: 'https://xmvzhxlqagstuvqvcyhc.supabase.co', sb_key: 'sb_publishable_SUcJNMK83_q6eTAVWLr-Rw_cVItt_6b' };
+const DEF = { name: '', role: '', level_cm: 10, gps_secs: 10, gps_wait_min: 15, gps_max_acc: 2, gps_source: 'Phone/tablet built-in GPS', datum: 'WGS84 / ITRF (device)', theme: 'auto', scan_sound: 'on', scan_input: 'auto', sb_url: 'https://xmvzhxlqagstuvqvcyhc.supabase.co', sb_key: 'sb_publishable_SUcJNMK83_q6eTAVWLr-Rw_cVItt_6b' };
 
 function live(tbl) { return [...S.recs.values()].filter(r => r.tbl === tbl && !r.deleted); }
 function kids(parent, tbl) { return live(tbl).filter(r => r.parent === parent); }
@@ -521,6 +521,38 @@ function gpsCapture(box, d, onDone) {
   // the browser only reports when the position changes, so end on a timer rather than on the next fix
   const tick = () => { if (gpsWatch == null) return; if (fixes.length && Date.now() - t0 >= secs * 1000) finish(); else if (Date.now() - t0 > (secs + 30) * 1000) finish(); else setTimeout(tick, 500); };
   setTimeout(tick, 500);
+}
+/* "Wait for a fix": for the bipod under canopy. Watches the receiver and keeps only readings at fix quality
+   (the source's accuracy limit, e.g. ±0.1 m for the Emlid). Once it has gathered the averaging time's worth of
+   good readings (they need not be in one stretch, a fix that comes and goes still counts) it saves the point,
+   beeps and vibrates. Gives up after the set minutes and says the best accuracy it saw. */
+let fixWait = null;
+function waitForFix(box, d, onDone) {
+  const out = $('.live', box), btn = $('.waitbtn', box), src = $('.gpssrc', box)?.value || S.settings.gps_source, info = srcInfo(src);
+  if (!navigator.geolocation) { out.textContent = 'This device/browser has no location access.'; return; }
+  const stop = async (msg) => { if (!fixWait) return; clearInterval(fixWait.tick); LIVE.subs.delete(fixWait.fn); try { await fixWait.lock?.release(); } catch (e) { } fixWait = null; btn.textContent = '⏳ Wait for a fix'; if (msg) out.textContent = msg; };
+  if (fixWait) return stop('Stopped waiting. Nothing was saved.');
+  const lim = info.warn, need = Math.max(3, +S.settings.gps_secs || 10), maxMs = (Math.max(1, +S.settings.gps_wait_min || 15)) * 6e4, t0 = Date.now(), good = []; let best = null, last = null;
+  const take = f => { if (!f || f === last) return; last = f; best = best == null ? f.acc : Math.min(best, f.acc); if (f.acc <= lim) good.push(f); };
+  const fn = (f, err) => { if (err) { if (err.code === 1) { stop(gpsErrText(err)); gpsHelp(err, () => btn.click(), src); } return; } take(f); };
+  const tick = setInterval(() => {
+    if (!document.body.contains(box)) return stop();
+    if (LIVE.last && Date.now() - LIVE.last.rt < 3000) take(LIVE.last);
+    const el = Math.round((Date.now() - t0) / 1000), mm = Math.floor(el / 60) + ':' + pad(el % 60, 2);
+    if (good.length >= need) {
+      const g = good.filter(f => f.acc <= Math.min(...good.map(x => x.acc)) * 1.5), lat = g.reduce((a, f) => a + f.lat, 0) / g.length, lon = g.reduce((a, f) => a + f.lon, 0) / g.length;
+      const alts = g.filter(f => f.alt != null), alt = alts.length ? alts.reduce((a, f) => a + f.alt, 0) / alts.length : null, acc = Math.min(...g.map(f => f.acc)), u = toUTM(lat, lon);
+      Object.assign(d, { lat: +lat.toFixed(8), lon: +lon.toFixed(8), gps_acc_m: +acc.toFixed(2), gps_n: g.length, gps_time: new Date(g[g.length - 1].t).toISOString(),
+        gps_source: src, gps_entry: 'captured', datum: S.settings.datum, utmzone: u.zone, utme: u.e, utmn: u.n, elev_m: alt != null ? +alt.toFixed(2) : null });
+      renderGps(box, d); scanFeedback('ok'); setTimeout(() => scanFeedback('ok'), 250);
+      stop(`✓ Fix reached after ${mm}: saved the average of ${g.length} good readings · ±${acc.toFixed(2)} m.`); onDone && onDone(); return;
+    }
+    if (Date.now() - t0 > maxMs) { scanFeedback('bad'); stop(`No steady fix in ${Math.round(maxMs / 6e4)} min (best ±${best != null ? best.toFixed(2) : '?'} m; ${good.length} of ${need} good readings). Nothing saved. Try a more open spot, or use the raw log afterwards.`); return; }
+    out.textContent = `Waiting for a fix (better than ±${lim} m) · ${mm} · ${good.length}/${need} good readings · now ${LIVE.last ? '±' + LIVE.last.acc.toFixed(2) + ' m' : 'no position yet'}${best != null ? ' · best ±' + best.toFixed(2) + ' m' : ''}. Keep the screen on.`;
+  }, 1000);
+  fixWait = { fn, tick, lock: null }; btn.textContent = '⏹ Stop waiting'; out.textContent = 'Waiting for a fix…';
+  navigator.wakeLock?.request('screen').then(l => { if (fixWait) fixWait.lock = l; else l.release(); }).catch(() => { });
+  ensureLive(); LIVE.subs.add(fn);
 }
 function renderGps(box, d) {
   ['utme', 'utmn', 'utmzone', 'gps_acc_m'].forEach(k => { const i = box.querySelector(`[data-g=${k}]`); if (i) i.value = d[k] ?? ''; });
@@ -878,7 +910,7 @@ function fieldHTML(f, v, d) {
     return h + `<div class="gps" data-gps>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="flex:1">Location</b>
         <select class="gpssrc" style="width:auto;max-width:100%;min-height:36px;padding:4px 8px" aria-label="GPS source">${GPS_SOURCES.map(g => `<option ${g.k === (d.gps_source && d.gps_entry !== 'typed' ? srcInfo(d.gps_source).k : srcInfo(S.settings.gps_source).k) ? 'selected' : ''}>${esc(g.k)}</option>`).join('')}</select>
-        <button type="button" class="btn sm gpsbtn">Capture position</button></div>
+        <button type="button" class="btn sm gpsbtn">Capture position</button><button type="button" class="btn sm sec waitbtn" title="Put the pole on the bipod: the point is taken by itself as soon as there is a good fix">⏳ Wait for a fix</button></div>
       <div class="gpslive wait">Live GPS · starting…</div>
       <div class="help gpshint"></div>
       <div class="live"></div><div class="gpsinfo help"></div><div class="msg w gpswarn" style="font-size:13px;color:var(--warn)"></div>
@@ -1575,6 +1607,7 @@ function formView(rec, isNew, opts = {}) {
   const gbox = $('[data-gps]', form);
   if (gbox) {
     renderGps(gbox, d); $('.gpsbtn', gbox).onclick = () => gpsCapture(gbox, d, () => { refresh(); onPos && onPos(); });
+    $('.waitbtn', gbox).onclick = () => waitForFix(gbox, d, () => { S.formDirty = true; refresh(); onPos && onPos(); });
     startLiveGps(gbox);
     const sel = $('.gpssrc', gbox), hint = () => { $('.gpshint', gbox).textContent = srcInfo(sel.value).hint; };
     hint();
@@ -2036,6 +2069,7 @@ async function viewSettings() {
       <div class="f"><label>Your role</label><div class="ro">${esc(s.role || '—')}</div></div>
       <div class="f"><label>Default level thickness (cm)</label><input id="s_level_cm" inputmode="numeric" value="${esc(s.level_cm)}"></div>
       <div class="f"><label>GPS averaging (seconds)</label><input id="s_gps_secs" inputmode="numeric" value="${esc(s.gps_secs)}"></div>
+      <div class="f"><label>“Wait for a fix” gives up after (minutes)</label><input id="s_gps_wait_min" inputmode="numeric" value="${esc(s.gps_wait_min ?? 15)}"></div>
       <div class="f w2"><label>Usual GPS source on this device</label><select id="s_gps_source">${GPS_SOURCES.map(g => `<option ${g.k === srcInfo(s.gps_source).k ? 'selected' : ''}>${esc(g.k)}</option>`).join('')}</select><div class="help">Can be changed for each capture. Accuracy warnings follow the source.</div></div>
       <div class="f w2"><label>Datum / reference frame label</label><input id="s_datum" value="${esc(s.datum)}"><div class="help">Phone/browser coordinates are WGS84. With Emlid RTK, use the frame of your correction source.</div></div>
       <div class="f"><label>Label scanning on this device</label><select id="s_scan_input">${[['auto', 'Auto (USB scanner on computers, camera on phones)'], ['usb', 'USB QR scanner'], ['camera', 'Camera']].map(([v, t]) => `<option value="${v}" ${(s.scan_input || 'auto') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
@@ -2059,7 +2093,7 @@ async function viewSettings() {
       <div class="btns"><button class="btn" id="demo">Load practice data</button><a class="btn sec" href="#/testplan">Test checklist</a>${s.test_only ? '' : '<button class="btn sec" id="tmoff">Leave test mode</button>'}</div>`
       : `<p class="help">Practise or test the app without touching project data. Test mode has its own storage on this device and its own table on the server.</p><div class="btns"><button class="btn sec" id="tmon">Switch to test mode</button></div>`}</div>
     <h3>Reference</h3><div class="btns"><a class="btn sec" href="#/parishes">Parish numbers (ID code key)</a><a class="btn sec" href="#/offline">Offline maps (imagery)</a></div>
-    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.61 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
+    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.62 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
   if ($('#s_rep')) CORE.myProfile().then(p => {
     const cb = $('#s_rep'); if (!cb || !p) return;
     cb.checked = reportsOn(p); cb.disabled = false; $('#s_rep_h').textContent = `Sent to ${p.email}.`;
