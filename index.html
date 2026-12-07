@@ -113,7 +113,9 @@ table.corners{border-collapse:collapse;width:100%}table.corners th{font-size:12p
 .hist{font-size:14px}.hist div{padding:6px 0;border-bottom:1px solid var(--line)}
 .btn[disabled]{opacity:.45;cursor:not-allowed}.btn.dim{opacity:.55}
 .need{border-left:4px solid #ffcc00;padding-left:6px;border-radius:4px}.need .msg.n{color:#8a6d00;font-weight:600}
-.flash{animation:flash 1.2s ease 2}@keyframes flash{50%{background:#fff3b0}}
+.flash{animation:flash 1.2s ease 2}
+body:has(#missbar) #app{padding-bottom:110px}
+#missbar{position:fixed;left:8px;right:8px;bottom:calc(64px + env(safe-area-inset-bottom));z-index:6;background:#5a1a00;color:#fff;border-radius:12px;padding:8px 10px;display:flex;gap:8px;align-items:center;box-shadow:0 4px 14px rgba(0,0,0,.35);font-size:14px}#missbar b{flex:1}#missbar button{background:#fff;color:#5a1a00;border:0;border-radius:8px;padding:6px 10px;font-weight:700}@media (min-width:900px){#missbar{bottom:16px;max-width:640px;margin:0 auto}}@keyframes flash{50%{background:#fff3b0}}
 .misslist li{margin:3px 0}.misslist a{color:var(--ink);text-decoration:underline}
 /* printable label sheets */
 .boxlbl{position:absolute;left:.25in;top:.25in;width:6in;height:4in;border:1px dashed #999;padding:.2in;box-sizing:border-box;font-family:Arial,sans-serif;color:#000;overflow:hidden}
@@ -1505,16 +1507,38 @@ function missingTarget(form, x) {
   if (/photo/i.test(x)) return form.querySelector('[data-photos]');
   return null;
 }
-function showMissing(form, miss, errs = {}) {
+function missItems(form, miss, errs = {}) {
   const errItems = Object.entries(errs).map(([k, m]) => { const f = form.querySelector(`.f[data-k="${k}"] label`); return { t: `${f ? f.textContent.replace(/\s*\*$/, '') + ': ' : ''}${m}`, k }; });
-  const items = [...errItems.map(e => ({ t: e.t, el: form.querySelector(`.f[data-k="${e.k}"]`), err: 1 })), ...miss.map(x => ({ t: x, el: missingTarget(form, x) }))];
+  return [...errItems.map(e => ({ t: e.t, el: form.querySelector(`.f[data-k="${e.k}"]`), err: 1 })), ...miss.map(x => ({ t: x, el: missingTarget(form, x) }))];
+}
+function goToField(el) {
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+  const inp = el.querySelector('input:not([type=hidden]):not([disabled]),select:not([disabled]),textarea:not([disabled])'); if (inp) setTimeout(() => inp.focus({ preventScroll: true }), 350);
+}
+// bar at the bottom of a form: what is still missing, with "Next ›" to jump field by field
+function missBar(form, items, at = 0) {
+  $('#missbar')?.remove();
+  const fix = items.filter(it => it.el); if (!fix.length) return;
+  const i = Math.min(at, fix.length - 1), it = fix[i], other = items.length - fix.length;
+  const b = document.createElement('div'); b.id = 'missbar';
+  b.innerHTML = `<b>${it.err ? '❌ ' : '✎ '}${esc(it.t)}<br><small style="font-weight:400">${items.length} still needed${other ? ` (${other} on the record’s page)` : ''}</small></b>${fix.length > 1 ? '<button data-a="next">Next ›</button>' : ''}<button data-a="list">List</button><button data-a="x" aria-label="Close">✕</button>`;
+  b.onclick = e => { const a = e.target.dataset.a; if (a === 'next') { missBar(form, items, (i + 1) % fix.length); goToField(fix[(i + 1) % fix.length].el); } else if (a === 'list') { b.remove(); showMissingList(items); } else if (a === 'x') b.remove(); };
+  document.body.append(b); b._form = form; b._i = i;
+}
+function showMissing(form, miss, errs = {}) {
+  const items = missItems(form, miss, errs), first = items.find(it => it.el);
+  if (first) { goToField(first.el); missBar(form, items, 0); return; }   // straight to the first thing to fill in
+  showMissingList(items);
+}
+function showMissingList(items) {
   const m = document.createElement('div'); m.className = 'modal';
   m.innerHTML = `<div class="card unfinbox" style="max-width:480px"><b class="t">Not finished yet: ${items.length} thing${items.length > 1 ? 's' : ''} to fix</b>
     <ul class="misslist" style="padding-left:18px;margin:6px 0">${items.map((it, i) => `<li>${it.err ? '❌ ' : ''}${it.el ? `<a href="#" data-i="${i}">${esc(it.t)}</a>` : esc(it.t)}</li>`).join('')}</ul>
     ${items.some(it => !it.el) ? '<div class="help">Items without a link are done on the record’s page (e.g. levels, corner shots or photos), not on this form.</div>' : ''}
-    <div class="btns" style="justify-content:flex-end"><button class="btn" data-i="0">Show me</button></div></div>`;
-  const go = it => { m.remove(); if (!it?.el) { $('#chk')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; } it.el.scrollIntoView({ behavior: 'smooth', block: 'center' }); it.el.classList.remove('flash'); void it.el.offsetWidth; it.el.classList.add('flash'); it.el.querySelector('input,select,textarea')?.focus({ preventScroll: true }); };
-  m.addEventListener('click', e => { if (e.target === m) return m.remove(); const i = e.target.dataset.i; if (i == null) return; e.preventDefault(); go(items[+i] || items[0]); });
+    <div class="btns" style="justify-content:flex-end"><button class="btn" data-i="0">${items.some(it => it.el) ? 'Show me' : 'OK'}</button></div></div>`;
+  const go = it => { m.remove(); if (!it?.el) { $('#chk')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; } goToField(it.el); };
+  m.addEventListener('click', e => { if (e.target === m) return m.remove(); const i = e.target.dataset.i; if (i == null) return; e.preventDefault(); go(items[+i] || items.find(x => x.el) || items[0]); });
   document.body.append(m);
 }
 function formView(rec, isNew, opts = {}) {
@@ -1633,7 +1657,8 @@ function formView(rec, isNew, opts = {}) {
     const fin = $('#fin'), canFin = !errs && (st === 'complete' || (isExc && st === 'open'));
     fin.classList.toggle('dim', !canFin); if ($('#saveNext')) $('#saveNext').classList.toggle('dim', !canFin);
     S.formMiss = { miss: isExc && st === 'open' ? [] : miss, close: isExc && st === 'open' ? miss : [], errs: v.errs };
-    fin.textContent = isExc ? (headOnly ? `Save ${cur.excavation_type === 'STP' ? 'STP' : isUnit(cur) ? 'unit' : 'excavation'} ✓` : st === 'complete' ? 'Close out ✓' : 'Save & upload (open)') : bagNext ? 'Finish → scan bag ✓' : 'Finish ✓';
+    const mb = $('#missbar'); if (mb && mb._form === form) { const items = missItems(form, miss.filter(x => !isAfter(x)), v.errs); if (!items.some(it => it.el)) { mb.remove(); if (!items.length) toast('Everything is filled in ✓'); } else missBar(form, items, Math.min(mb._i, items.filter(it => it.el).length - 1)); }
+    fin.textContent = isExc ? (headOnly ? `Save ${cur.excavation_type === 'STP' ? 'STP' : isUnit(cur) ? 'unit' : 'excavation'} ✓` : st === 'complete' ? 'Close out ✓' : `Save: NOT closed out (${miss.length} left)`) : bagNext ? 'Finish → scan bag ✓' : 'Finish ✓';
     if ($('#saveNext')) $('#saveNext').textContent = bagNext ? 'Finish → scan bag & add next' : 'Finish & add next';
     const sfb = $('#sfphoto', form); if (sfb) sfb.classList.toggle('hidden', !cur.special_find);
     const ndb = $('#nodig', form); if (ndb) ndb.classList.toggle('hidden', isUnit(cur));
@@ -1704,6 +1729,7 @@ function formView(rec, isNew, opts = {}) {
     refresh();
   });
   refresh();
+  if (opts.go) setTimeout(() => { const all = (S.formMiss?.close || []).concat(S.formMiss?.miss || []); showMissing(form, all.includes(opts.go) ? [opts.go, ...all.filter(x => x !== opts.go)] : all); }, 150);
   if (S._closeIt === rec.id) {
     S._closeIt = null; const cb = $('#f_terminal_level', form);
     if (cb && !cb.checked) { cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); S.formDirty = true; }
@@ -1745,6 +1771,11 @@ function formView(rec, isNew, opts = {}) {
     const featAfter = rec.tbl === 'levels' && miss.includes(FEAT_MISS);
     if (featAfter && mode === 'finish') { miss = miss.filter(x => x !== FEAT_MISS); st = statusFor(rec, nd, miss); }
     if (mode === 'finish' && !(st === 'complete' || (isExc && st === 'open'))) { showMissing(form, miss, v.errs); return; }
+    if (mode === 'finish' && isExc && st === 'open' && !isNew && !nd.planned && miss.length) {   // trying to close it out, but things are missing
+      const nm = TABLES.excavations.title(nd), fixable = missItems(form, miss).some(it => it.el);
+      const fixNow = await ask(`⛔ ${nm} is NOT closed out yet.\n\nStill needed:\n• ${miss.join('\n• ')}\n\nYou can save it as OPEN and finish later, but it will not count as closed.`, fixable ? 'Fix it now' : 'Back to the form', 'Save it as open');
+      if (fixNow) { showMissing(form, miss); return; }
+    }
     nd._status = mode === 'draft' && st !== 'draft' && !isExc ? 'draft' : st;
     if (mode === 'draft' && isExc && st !== 'draft') nd._status = 'draft';
     nd._missing = miss;
@@ -1769,7 +1800,7 @@ function formView(rec, isNew, opts = {}) {
     if (rec.tbl === 'bags' && isNew && nd.qr) await custodyEvent(nd.qr, 'bag', 'Collected in field', { location: get(rec.site)?.data.sitename || '' });
     if (rec.tbl === 'boxes' && isNew) await custodyEvent(nd.qr, 'box', 'Transferred', { location: nd.location, notes: 'Box registered' });
     S.formDirty = false;
-    toast(nd._status === 'draft' ? '⚠ Saved UNFINISHED: not sent to the project' : nd._status === 'open' ? 'Saved: excavation open' : 'Finished ✓');
+    toast(nd._status === 'draft' ? '⚠ Saved UNFINISHED: not sent to the project' : nd._status === 'open' ? (isNew ? 'Saved: excavation open' : `⚠ Saved but NOT closed out: ${TABLES.excavations.title(nd)} is still open (${miss.length} left)`) : rec.tbl === 'excavations' ? `✓ ${TABLES.excavations.title(nd)} closed out` : 'Finished ✓');
     if (rec.tbl === 'levels' && nd._status === 'complete' && newSiteDue(get(rec.parent))) { const go = await newSitePrompt(get(rec.parent)); if (go) { location.hash = go; return; } }
     if (featAfter && mode === 'finish') { toast('Level finished ✓ Now record the feature'); location.hash = `#/new/features/${rec.parent}?lv=${rec.id}`; return; }
     if (S._winAfter && rec.tbl === 'levels') { const w = S._winAfter; S._winAfter = null; location.hash = `#/window/${w.exc}?of=${encodeURIComponent(w.of)}`; return; }
@@ -1941,7 +1972,7 @@ function checklistHTML(r) {
   const miss = completeness(r, isUnit(r.data) ? { ...r.data, ...unitAutoVals(r) } : r.data);
   if (isUnit(r.data) && r.data._status !== 'complete') return `<div id="cl">${miss.length ? `<div class="check"><b>To close out (${miss.length} left):</b> <span class="help">tap an item to fix it</span><ul style="margin:4px 0 0;padding-left:18px">${miss.map(x => `<li><a href="#/closeout/${r.id}" data-cogo="${closeoutSection(x)[0]}">${esc(x)}</a></li>`).join('')}</ul>${depthGaps(r).map(depthGapHTML).join('')}<div class="btns"><a class="btn sm" href="#/closeout/${r.id}">Open the close-out checklist</a></div></div>` : `<div class="check okc">All checks pass. Press “Close out unit…” to close it.</div>`}</div>`;
   const stale = (r.data._status === 'complete') !== !miss.length;
-  return `<div id="cl">${miss.length ? `<div class="check"><b>${r.data._status === 'complete' ? 'Now incomplete' : 'To close out'}:</b><ul style="margin:4px 0 0;padding-left:18px">${miss.map(x => `<li>${esc(x)}</li>`).join('')}</ul>${r.tbl === 'excavations' ? depthGaps(r).map(depthGapHTML).join('') : ''}</div>`
+  return `<div id="cl">${miss.length ? `<div class="check"><b>${r.data._status === 'complete' ? 'Now incomplete' : `⛔ Not closed out: ${miss.length} left`}:</b> <span class="help">tap an item to go to it</span><ul style="margin:4px 0 0;padding-left:18px">${miss.map(x => `<li><a href="#/edit/${r.id}?go=${encodeURIComponent(x)}">${esc(x)}</a></li>`).join('')}</ul>${r.tbl === 'excavations' ? depthGaps(r).map(depthGapHTML).join('') : ''}</div>`
     : `<div class="check okc">All checks pass${r.data._status !== 'complete' ? (isUnit(r.data) ? '. Press “Close out unit…” to close it.' : '. Open “Edit / close out” and save to mark it complete.') : ' ✓'}</div>`}</div>`;
 }
 function labSection(l) {
@@ -2093,7 +2124,7 @@ async function viewSettings() {
       <div class="btns"><button class="btn" id="demo">Load practice data</button><a class="btn sec" href="#/testplan">Test checklist</a>${s.test_only ? '' : '<button class="btn sec" id="tmoff">Leave test mode</button>'}</div>`
       : `<p class="help">Practise or test the app without touching project data. Test mode has its own storage on this device and its own table on the server.</p><div class="btns"><button class="btn sec" id="tmon">Switch to test mode</button></div>`}</div>
     <h3>Reference</h3><div class="btns"><a class="btn sec" href="#/parishes">Parish numbers (ID code key)</a><a class="btn sec" href="#/offline">Offline maps (imagery)</a></div>
-    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.62 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
+    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.63 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
   if ($('#s_rep')) CORE.myProfile().then(p => {
     const cb = $('#s_rep'); if (!cb || !p) return;
     cb.checked = reportsOn(p); cb.disabled = false; $('#s_rep_h').textContent = `Sent to ${p.email}.`;
@@ -4445,7 +4476,7 @@ function render() {
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.t === tab));
   $('#tab_time')?.classList.toggle('hidden', !canLead());
   if (scanStream) { scanStream.getTracks().forEach(t => t.stop()); scanStream = null; document.querySelectorAll('.modal').forEach(m => m.remove()); }
-  stopLiveGps(); scrollTo(0, 0);
+  stopLiveGps(); scrollTo(0, 0); $('#missbar')?.remove();
   if (needsSetup() && seg[0] !== 'setup') return viewSetup();
   if (!seg.length) return viewHome();
   switch (seg[0]) {
@@ -4463,7 +4494,7 @@ function render() {
     case 'boxlabel': return viewBoxLabel(decodeURIComponent(seg[1] || ''));
     case 'window': return viewWindow(seg[1], new URLSearchParams(qs || '').get('of')?.toUpperCase() || '');
     case 'closed': return viewClosed(seg[1], new URLSearchParams(qs || '').get('su')?.toUpperCase() || null);
-    case 'edit': { const r = get(seg[1]); return !r ? notFound() : r.tbl === 'subunits' ? subunitEditor(r, false) : formView(r, false); }
+    case 'edit': { const r = get(seg[1]); return !r ? notFound() : r.tbl === 'subunits' ? subunitEditor(r, false) : formView(r, false, { go: new URLSearchParams(qs || '').get('go') }); }
     case 'new': {
       const t = seg[1], parent = seg[2] || null;
       if (!TABLES[t]) return notFound();
