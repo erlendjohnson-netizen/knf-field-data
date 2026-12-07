@@ -1569,6 +1569,10 @@ function formView(rec, isNew, opts = {}) {
   }
   if (rec.tbl === 'mappoints' && parent) LISTS._corners = cornerOptions(parent.id);
   if (rec.tbl === 'sites') LISTS._sites = [];
+  if (opts.closeout && rec.tbl === 'excavations' && !isUnit(d)) {   // straight from the terminal level: fill in what the levels already tell us
+    const lv = kids(rec.id, 'levels');
+    if (lv.length) { const deepest = Math.max(...lv.map(l => num(l.data.bgscm) || 0)); if (blank(d.depthcm) && deepest) d.depthcm = deepest; if (blank(d.positive) || d.positive == null) d.positive = lv.some(l => l.data.artifacts) ? 1 : 0; }
+  }
   const ctx = () => ({ site: rec.tbl === 'sites' ? rec : get(rec.site), parentRec: parent, self: rec });
   d = compute(rec.tbl, d, ctx());
   setTitle((isNew ? 'New ' : '') + def.label);
@@ -1576,7 +1580,8 @@ function formView(rec, isNew, opts = {}) {
   const hasNext = ['levels', 'mappoints', 'surffeatures', 'lithic_tools', 'prehistoric_ceramics', 'exotic_lithics', 'ground_stone', 'historic_artifacts'].includes(rec.tbl);
   const isExc = rec.tbl === 'excavations';
   $('#app').innerHTML = `${parent ? crumbs(parent) : rec.tbl === 'sites' ? '<div class="crumbs"><a href="#/sites">Sites &amp; areas</a></div>' : ''}
-    <h2>${isNew ? 'New ' + esc(def.label.toLowerCase()) : esc(def.title(d))} ${statusBadge(rec)}</h2>
+    <h2>${isNew ? 'New ' + esc(def.label.toLowerCase()) : opts.closeout ? 'Close out ' + esc(def.title(d)) : esc(def.title(d))} ${statusBadge(rec)}</h2>
+    ${opts.closeout ? '<div class="check bagnext">🏁 <b>Last level saved.</b> Check the final depth and result (filled in from the levels), add what is missing, then press <b>Close out ✓</b>.</div>' : ''}
     <div class="help" style="margin:-4px 0 8px">${isNew ? 'Entered by' : 'Last edited by'} <b>${esc(isNew ? me() : rec.updated_by || '?')}</b>${isNew && !S.settings.name ? ' (add your name in Settings)' : ''}</div>
     ${fieldDayNotice(rec.tbl, isNew)}
     ${rec.tbl === 'excavations' && rec.data.planned ? `<div class="check">Planned point: <b>${rec.data.target_e} E, ${rec.data.target_n} N</b>. Capture the position where you actually dig.</div>` : ''}
@@ -1729,6 +1734,7 @@ function formView(rec, isNew, opts = {}) {
     refresh();
   });
   refresh();
+  if (opts.closeout && !opts.go) setTimeout(() => { S.formDirty = true; const all = (S.formMiss?.close || []).concat(S.formMiss?.miss || []); if (all.length) showMissing(form, all); }, 200);
   if (opts.go) setTimeout(() => { const all = (S.formMiss?.close || []).concat(S.formMiss?.miss || []); showMissing(form, all.includes(opts.go) ? [opts.go, ...all.filter(x => x !== opts.go)] : all); }, 150);
   if (S._closeIt === rec.id) {
     S._closeIt = null; const cb = $('#f_terminal_level', form);
@@ -1804,7 +1810,14 @@ function formView(rec, isNew, opts = {}) {
     if (rec.tbl === 'levels' && nd._status === 'complete' && newSiteDue(get(rec.parent))) { const go = await newSitePrompt(get(rec.parent)); if (go) { location.hash = go; return; } }
     if (featAfter && mode === 'finish') { toast('Level finished ✓ Now record the feature'); location.hash = `#/new/features/${rec.parent}?lv=${rec.id}`; return; }
     if (S._winAfter && rec.tbl === 'levels') { const w = S._winAfter; S._winAfter = null; location.hash = `#/window/${w.exc}?of=${encodeURIComponent(w.of)}`; return; }
-    if (rec.tbl === 'levels' && nd.terminal_level && nd._status === 'complete' && isUnit(parent?.data)) { location.hash = `#/closed/${rec.parent}?su=${encodeURIComponent(String(nd.excavation_unit || '').toUpperCase())}`; return; }
+    if (rec.tbl === 'levels' && nd.terminal_level && nd._status === 'complete' && isUnit(parent?.data)) {
+      const lvAll = kids(rec.parent, 'levels'), open = subsOf(rec.parent).filter(x => !lvAll.some(l => String(l.data.excavation_unit).toUpperCase() === String(x.data.letter).toUpperCase() && l.data.terminal_level));
+      if (!open.length) { toast(`Subunit ${String(nd.excavation_unit || '').toUpperCase()} closed ✓ Every subunit is done: now close out ${TABLES.excavations.title(parent.data)}`); location.hash = `#/closeout/${rec.parent}`; return; }
+      location.hash = `#/closed/${rec.parent}?su=${encodeURIComponent(String(nd.excavation_unit || '').toUpperCase())}`; return;
+    }
+    if (rec.tbl === 'levels' && nd.terminal_level && nd._status === 'complete' && parent?.tbl === 'excavations' && !isUnit(parent.data) && parent.data._status !== 'complete') {
+      toast(`Last level saved ✓ Now close out ${TABLES.excavations.title(parent.data)}`); location.hash = `#/edit/${rec.parent}?closeout=1`; return;
+    }
     if (rec.tbl === 'excavations' && !isNew && nd._status === 'complete' && wasStatus !== 'complete') { location.hash = `#/closed/${rec.id}`; return; }
     if (next) { const h = `#/new/${rec.tbl}/${rec.parent}`; if (location.hash === h) render(); else location.hash = h; }
     else if (startedNow) {
@@ -2124,7 +2137,7 @@ async function viewSettings() {
       <div class="btns"><button class="btn" id="demo">Load practice data</button><a class="btn sec" href="#/testplan">Test checklist</a>${s.test_only ? '' : '<button class="btn sec" id="tmoff">Leave test mode</button>'}</div>`
       : `<p class="help">Practise or test the app without touching project data. Test mode has its own storage on this device and its own table on the server.</p><div class="btns"><button class="btn sec" id="tmon">Switch to test mode</button></div>`}</div>
     <h3>Reference</h3><div class="btns"><a class="btn sec" href="#/parishes">Parish numbers (ID code key)</a><a class="btn sec" href="#/offline">Offline maps (imagery)</a></div>
-    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.64 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
+    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.65 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
   if ($('#s_rep')) CORE.myProfile().then(p => {
     const cb = $('#s_rep'); if (!cb || !p) return;
     cb.checked = reportsOn(p); cb.disabled = false; $('#s_rep_h').textContent = `Sent to ${p.email}.`;
@@ -4497,7 +4510,7 @@ function render() {
     case 'boxlabel': return viewBoxLabel(decodeURIComponent(seg[1] || ''));
     case 'window': return viewWindow(seg[1], new URLSearchParams(qs || '').get('of')?.toUpperCase() || '');
     case 'closed': return viewClosed(seg[1], new URLSearchParams(qs || '').get('su')?.toUpperCase() || null);
-    case 'edit': { const r = get(seg[1]); return !r ? notFound() : r.tbl === 'subunits' ? subunitEditor(r, false) : formView(r, false, { go: new URLSearchParams(qs || '').get('go') }); }
+    case 'edit': { const r = get(seg[1]); return !r ? notFound() : r.tbl === 'subunits' ? subunitEditor(r, false) : formView(r, false, { go: new URLSearchParams(qs || '').get('go'), closeout: !!new URLSearchParams(qs || '').get('closeout') }); }
     case 'new': {
       const t = seg[1], parent = seg[2] || null;
       if (!TABLES[t]) return notFound();
