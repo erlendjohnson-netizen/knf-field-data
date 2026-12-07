@@ -1658,7 +1658,7 @@ function formView(rec, isNew, opts = {}) {
     fin.classList.toggle('dim', !canFin); if ($('#saveNext')) $('#saveNext').classList.toggle('dim', !canFin);
     S.formMiss = { miss: isExc && st === 'open' ? [] : miss, close: isExc && st === 'open' ? miss : [], errs: v.errs };
     const mb = $('#missbar'); if (mb && mb._form === form) { const items = missItems(form, miss.filter(x => !isAfter(x)), v.errs); if (!items.some(it => it.el)) { mb.remove(); if (!items.length) toast('Everything is filled in ✓'); } else missBar(form, items, Math.min(mb._i, items.filter(it => it.el).length - 1)); }
-    fin.textContent = isExc ? (headOnly ? `Save ${cur.excavation_type === 'STP' ? 'STP' : isUnit(cur) ? 'unit' : 'excavation'} ✓` : st === 'complete' ? 'Close out ✓' : `Save: NOT closed out (${miss.length} left)`) : bagNext ? 'Finish → scan bag ✓' : 'Finish ✓';
+    fin.textContent = isExc ? (headOnly ? `Save ${cur.excavation_type === 'STP' ? 'STP' : isUnit(cur) ? 'unit' : 'excavation'} ✓` : st === 'complete' ? (isUnit(cur) ? 'Save details ✓' : 'Close out ✓') : isUnit(cur) ? 'Save details (unit still open)' : `Save: NOT closed out (${miss.length} left)`) : bagNext ? 'Finish → scan bag ✓' : 'Finish ✓';
     if ($('#saveNext')) $('#saveNext').textContent = bagNext ? 'Finish → scan bag & add next' : 'Finish & add next';
     const sfb = $('#sfphoto', form); if (sfb) sfb.classList.toggle('hidden', !cur.special_find);
     const ndb = $('#nodig', form); if (ndb) ndb.classList.toggle('hidden', isUnit(cur));
@@ -1771,7 +1771,7 @@ function formView(rec, isNew, opts = {}) {
     const featAfter = rec.tbl === 'levels' && miss.includes(FEAT_MISS);
     if (featAfter && mode === 'finish') { miss = miss.filter(x => x !== FEAT_MISS); st = statusFor(rec, nd, miss); }
     if (mode === 'finish' && !(st === 'complete' || (isExc && st === 'open'))) { showMissing(form, miss, v.errs); return; }
-    if (mode === 'finish' && isExc && st === 'open' && !isNew && !nd.planned && miss.length) {   // trying to close it out, but things are missing
+    if (mode === 'finish' && isExc && st === 'open' && !isNew && !nd.planned && miss.length && !isUnit(nd)) {   // trying to close it out, but things are missing
       const nm = TABLES.excavations.title(nd), fixable = missItems(form, miss).some(it => it.el);
       const fixNow = await ask(`⛔ ${nm} is NOT closed out yet.\n\nStill needed:\n• ${miss.join('\n• ')}\n\nYou can save it as OPEN and finish later, but it will not count as closed.`, fixable ? 'Fix it now' : 'Back to the form', 'Save it as open');
       if (fixNow) { showMissing(form, miss); return; }
@@ -1800,7 +1800,7 @@ function formView(rec, isNew, opts = {}) {
     if (rec.tbl === 'bags' && isNew && nd.qr) await custodyEvent(nd.qr, 'bag', 'Collected in field', { location: get(rec.site)?.data.sitename || '' });
     if (rec.tbl === 'boxes' && isNew) await custodyEvent(nd.qr, 'box', 'Transferred', { location: nd.location, notes: 'Box registered' });
     S.formDirty = false;
-    toast(nd._status === 'draft' ? '⚠ Saved UNFINISHED: not sent to the project' : nd._status === 'open' ? (isNew ? 'Saved: excavation open' : `⚠ Saved but NOT closed out: ${TABLES.excavations.title(nd)} is still open (${miss.length} left)`) : rec.tbl === 'excavations' ? `✓ ${TABLES.excavations.title(nd)} closed out` : 'Finished ✓');
+    toast(nd._status === 'draft' ? '⚠ Saved UNFINISHED: not sent to the project' : nd._status === 'open' ? (isNew ? 'Saved: excavation open' : isUnit(nd) ? `Saved ✓ · ${TABLES.excavations.title(nd)} is still open: close it with “Close out unit…” (${miss.length} left)` : `⚠ Saved but NOT closed out: ${TABLES.excavations.title(nd)} is still open (${miss.length} left)`) : rec.tbl === 'excavations' ? `✓ ${TABLES.excavations.title(nd)} closed out` : 'Finished ✓');
     if (rec.tbl === 'levels' && nd._status === 'complete' && newSiteDue(get(rec.parent))) { const go = await newSitePrompt(get(rec.parent)); if (go) { location.hash = go; return; } }
     if (featAfter && mode === 'finish') { toast('Level finished ✓ Now record the feature'); location.hash = `#/new/features/${rec.parent}?lv=${rec.id}`; return; }
     if (S._winAfter && rec.tbl === 'levels') { const w = S._winAfter; S._winAfter = null; location.hash = `#/window/${w.exc}?of=${encodeURIComponent(w.of)}`; return; }
@@ -2124,7 +2124,7 @@ async function viewSettings() {
       <div class="btns"><button class="btn" id="demo">Load practice data</button><a class="btn sec" href="#/testplan">Test checklist</a>${s.test_only ? '' : '<button class="btn sec" id="tmoff">Leave test mode</button>'}</div>`
       : `<p class="help">Practise or test the app without touching project data. Test mode has its own storage on this device and its own table on the server.</p><div class="btns"><button class="btn sec" id="tmon">Switch to test mode</button></div>`}</div>
     <h3>Reference</h3><div class="btns"><a class="btn sec" href="#/parishes">Parish numbers (ID code key)</a><a class="btn sec" href="#/offline">Offline maps (imagery)</a></div>
-    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.63 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
+    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.64 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
   if ($('#s_rep')) CORE.myProfile().then(p => {
     const cb = $('#s_rep'); if (!cb || !p) return;
     cb.checked = reportsOn(p); cb.disabled = false; $('#s_rep_h').textContent = `Sent to ${p.email}.`;
@@ -2593,8 +2593,11 @@ function viewUnitCloseout(id) {
     await softDelete(su); viewUnitCloseout(id);
   });
   $('#app').querySelectorAll('[data-goto]').forEach(a => a.onclick = () => { const t = $('#' + a.dataset.goto); if (t) { t.scrollIntoView({ behavior: 'smooth', block: 'start' }); t.style.background = 'rgba(206,24,30,.15)'; setTimeout(() => t.style.background = '', 1600); } });
+  // bar at the bottom: each problem in turn, jumping to its section
+  const coItems = miss.map(m => ({ t: m, el: document.getElementById(closeoutSection(m)[0]) }));
+  const coBar = i => { const it = coItems[i]; if (!it) return; missBar(null, coItems, i); it.el ? goToField(it.el) : $('#coleft')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
   $('#cofin').onclick = async () => {
-    if (!ok) { $('#coleft')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); toast(`Not closed: ${miss.length} thing${miss.length > 1 ? 's' : ''} left (listed at the top)`); return; }
+    if (!ok) { coBar(0); return; }
     if (!(await ask(`Close out ${nm}?\n\nFinal depth ${deepest} cmbs, ${subs.length} subunit${subs.length > 1 ? 's' : ''}. The unit is marked complete and uploaded.`, 'Yes, close it out', 'Not yet'))) return;
     const d = { ...e.data, ...auto }, m2 = completeness(e, d);
     if (m2.length) { toast('Something changed: check the list again'); return viewUnitCloseout(id); }
