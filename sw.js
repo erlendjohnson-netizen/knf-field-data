@@ -1,5 +1,5 @@
 /* Service worker: offline app shell + background upload (Chrome/Edge on Android and Windows). */
-const VERSION = 'knf-v1.67.0';
+const VERSION = 'knf-v1.68.0';
 const SHELL = ['./', './index.html', './schema.js', './core.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png', './vendor/qrcode.js', './vendor/jsQR.js', './vendor/la_parishes.js', './vendor/knf_districts.js'];
 importScripts('./core.js');
 
@@ -22,11 +22,20 @@ self.addEventListener('fetch', e => {
     return;
   }
   if (e.request.method !== 'GET' || u.origin !== location.origin) return; // never cache Supabase traffic
-  // network-first for the app files so updates arrive when online; cache when offline
-  e.respondWith(fetch(e.request).then(r => {
+  // network-first for the app files so updates arrive when online; the saved copy when offline.
+  // On weak signal (one bar in the forest) the network can hang for a minute: after 4 s use the saved copy,
+  // and let the download finish in the background so the next start is up to date.
+  const net = fetch(e.request).then(r => {
     if (r.ok) { const c = r.clone(); caches.open(VERSION).then(ca => ca.put(e.request, c)); }
     return r;
-  }).catch(() => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match('./index.html'))));
+  });
+  const saved = () => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match('./index.html')).then(r => r || caches.match('./'));
+  e.respondWith(new Promise(resolve => {
+    let done = false; const fin = r => { if (!done && r) { done = true; resolve(r); } };
+    const t = setTimeout(() => saved().then(fin), 4000);
+    net.then(r => { clearTimeout(t); fin(r); }).catch(() => { clearTimeout(t); saved().then(r => r ? fin(r) : net.catch(() => fin(new Response('Offline and not saved yet: open the app once with signal.', { status: 503, headers: { 'content-type': 'text/plain' } })))); });
+  }));
+  e.waitUntil(net.catch(() => null));
 });
 async function bgSync() {
   let r = null;

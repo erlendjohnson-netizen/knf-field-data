@@ -2155,7 +2155,7 @@ async function viewSettings() {
       <div class="btns"><button class="btn" id="demo">Load practice data</button><a class="btn sec" href="#/testplan">Test checklist</a>${s.test_only ? '' : '<button class="btn sec" id="tmoff">Leave test mode</button>'}</div>`
       : `<p class="help">Practise or test the app without touching project data. Test mode has its own storage on this device and its own table on the server.</p><div class="btns"><button class="btn sec" id="tmon">Switch to test mode</button></div>`}</div>
     <h3>Reference</h3><div class="btns"><a class="btn sec" href="#/parishes">Parish numbers (ID code key)</a><a class="btn sec" href="#/offline">Offline maps (imagery)</a></div>
-    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.67 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
+    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.68 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
   if ($('#s_rep')) CORE.myProfile().then(p => {
     const cb = $('#s_rep'); if (!cb || !p) return;
     cb.checked = reportsOn(p); cb.disabled = false; $('#s_rep_h').textContent = `Sent to ${p.email}.`;
@@ -3043,7 +3043,7 @@ let scanStream = null;
 // label scanning: camera (phones) or a USB QR scanner, which types the code and presses Enter (computers).
 // "auto" = USB scanner on computers without a touch screen, camera on phones and tablets; switch in the scan window or Settings.
 const scanMode = () => { const v = S.settings.scan_input || 'auto'; return v === 'auto' ? ('ontouchstart' in window || navigator.maxTouchPoints > 0 ? 'camera' : 'usb') : v; };
-function openScanner(title = 'Scan label', mode) {
+function openScanner(title = 'Scan label', mode, opts = {}) {
   mode = mode || scanMode();
   return new Promise(resolve => {
     const usb = mode === 'usb';
@@ -3053,14 +3053,14 @@ function openScanner(title = 'Scan label', mode) {
         : `<div class="scanbox" style="margin:10px 0"><video playsinline muted></video><div class="aim"></div></div>`}
       <div class="help sm" id="smsg">${usb ? '' : 'Point the camera at the QR code.'}</div>
       <div class="qrrow" style="margin-top:8px"><input id="sman" placeholder="${usb ? 'Scanned code appears here (or type it)' : '…or type / use a USB scanner'}" autocapitalize="characters" autocomplete="off"><button class="btn sm" id="sok">OK</button></div>
-      <div class="btns" style="justify-content:space-between"><button class="btn sm sec" id="sswap">${usb ? '📷 Use the camera instead' : '▣ Use a USB scanner instead'}</button><button class="btn sec" id="sx">Cancel</button></div></div>`;
+      <div class="btns" style="justify-content:space-between"><button class="btn sm sec" id="sswap">${usb ? '📷 Use the camera instead' : '▣ Use a USB scanner instead'}</button>${opts.multi ? '<button class="btn" id="sx">✓ Done</button>' : '<button class="btn sec" id="sx">Cancel</button>'}</div></div>`;
     document.body.append(m);
     const video = $('video', m), msg = $('#smsg', m), man = $('#sman', m);
     let stop = false; const cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
     const close = () => { if (stop) return false; stop = true; scanStream?.getTracks().forEach(t => t.stop()); scanStream = null; m.remove(); document.removeEventListener('keydown', grab, true); return true; };
     const done = v => { if (close()) resolve(v); };
     $('#sx', m).onclick = () => done(null);
-    $('#sswap', m).onclick = async () => { const nm = usb ? 'camera' : 'usb'; S.settings.scan_input = nm; await CORE.setMeta('settings', S.settings); if (close()) openScanner(title, nm).then(resolve); };
+    $('#sswap', m).onclick = async () => { const nm = usb ? 'camera' : 'usb'; S.settings.scan_input = nm; await CORE.setMeta('settings', S.settings); if (close()) openScanner(title, nm, opts).then(resolve); };
     const manual = () => { const v = man.value.trim(); if (!v) return; const c = parseCode(v); if (!c) { msg.textContent = `“${v}” is not a KNF label code (B-XXXXXX or X-XXXXXX).`; man.value = ''; man.focus(); return; } done(c); };
     $('#sok', m).onclick = manual; man.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); manual(); } };
     // a USB scanner "types" into whatever has focus: catch it even if the box lost focus
@@ -3325,9 +3325,10 @@ async function dcSetBox(bx) {
 }
 async function dcScanBags() {
   if (!S.dc.box && !(await dcScanBox())) return;
+  let allDone = 0;
   for (;;) {
     const s = dcSummary(S.dc);
-    const code = await openScanner(`Box ${S.dc.box} · ${s.okN} of ${s.exp.length} bags scanned · Cancel when done`); if (!code) break;
+    const code = await openScanner(`Box ${S.dc.box} · ${s.okN} of ${s.exp.length} bags scanned`, undefined, { multi: true }); if (!code) break;
     if (code.startsWith('X-')) { await dcSetBox(code); scanFeedback('ok'); toast(`Now filling box ${code}`); continue; }
     if (S.dc.scanned.some(x => x.code === code)) { scanFeedback('bad'); toast(`${code} was already scanned`); continue; }
     const c = dcClassify(S.dc, code), st = itemState(code);
@@ -3335,8 +3336,14 @@ async function dcScanBags() {
     S.dc.scanned.push({ code, box: S.dc.box, time: now() }); await saveDC();
     scanFeedback(c.ok ? 'ok' : 'bad');
     toast(c.ok ? `✓ ${code} · ${bagWhere(bagInfo(c.b))}` : `⚠ EXTRA ${code}: ${c.b ? 'from another site' : 'not linked to a level'}`);
+    const s2 = dcSummary(S.dc);
+    if (c.ok && s2.exp.length && !s2.missing.length) { allDone = s2.okN; break; } // every expected bag is in: stop scanning
   }
   viewDayCheck();
+  if (allDone) {
+    setTimeout(() => scanFeedback('ok'), 300);
+    if (await ask(`All ${allDone} expected bag${allDone > 1 ? 's are' : ' is'} scanned ✓\n\nFinish the check and make the report now?`, 'Finish & make report', 'Not yet')) $('#dcfin')?.click();
+  }
 }
 function missingHTML(missing, canMark) {
   if (!missing.length) return '<div class="check okc">No bags missing ✓</div>';
@@ -3377,7 +3384,7 @@ async function viewDayCheck() {
       <div class="dcstats"><div><b>${s.exp.length}</b>expected</div><div class="ok"><b>${s.okN}</b>scanned</div><div class="${s.missing.length ? 'bad' : 'ok'}"><b>${s.missing.length}</b>missing</div><div class="${s.extras.length ? 'warn' : ''}"><b>${s.extras.length}</b>extra</div></div>
       <div class="card">Current box: <b>${esc(S.dc.box || 'none')}</b>${S.dc.boxes.length > 1 ? ` <span class="help">(boxes so far: ${esc(S.dc.boxes.join(', '))})</span>` : ''} <button class="btn sm sec" id="dcbox">Change box</button>
         <div class="btns"><button class="btn big" id="dcscan">📷 Scan bags</button></div>
-        <div class="help">The camera stays open for the next bag after each scan. Press Cancel when the pile is done. Scanning a box label switches boxes.</div></div>
+        <div class="help">The camera stays open for the next bag after each scan. It closes by itself once every expected bag is scanned, or press ✓ Done. Scanning a box label switches boxes.</div></div>
       ${syncNote}
       <h3>Not scanned yet (${s.missing.length})</h3>${missingHTML(s.missing, true)}
       <h3>Extra labels (${s.extras.length})</h3>${extrasHTML(s.extras)}
@@ -3791,7 +3798,7 @@ async function viewScan(code) {
     }
     if (a === 'add') {
       for (let n = 0; ; n++) {
-        const c = await openScanner(`Scan bag ${n + 1} for box ${box.data.box_no || code} (Cancel when done)`); if (!c) break;
+        const c = await openScanner(`Scan bag ${n + 1} for box ${box.data.box_no || code}`, undefined, { multi: true }); if (!c) break;
         const bg = live('bags').find(r => r.data.qr === c);
         if (!bg) { toast(`${c} is not an assigned bag`); continue; }
         if (itemState(c).box === code) { toast(`${c} is already in this box`); continue; }
@@ -3901,7 +3908,7 @@ async function viewMove() {
     if (M.kind === 'storage') ev = await custodyEvent(code, item, 'Returned to storage', { from_person: st.holder, location: st.box ? 'In box ' + st.box : 'Storage', box_qr: st.box || '' });
     M.moved.push({ code, ev: ev?.id, box: M.kind === 'box' ? M.box : null }); scanFeedback('ok'); toast(`✓ ${code}${M.kind === 'box' ? ' → ' + M.box : ''}`); return true;
   };
-  $('#mvscan').onclick = async () => { for (;;) { const c = await openScanner(`${d.t}: scan item ${M.moved.length + 1} (Cancel when done)`); if (!c) break; await log(c); } viewMove(); };
+  $('#mvscan').onclick = async () => { for (;;) { const c = await openScanner(`${d.t}: scan item ${M.moved.length + 1}`, undefined, { multi: true }); if (!c) break; await log(c); } viewMove(); };
   $('#mvchg').onclick = () => { S.mv = null; viewMove(); };
   $('#mvdone').onclick = () => { toast(`${M.moved.length} item${M.moved.length === 1 ? '' : 's'} moved`); S.mv = null; location.hash = '#/custody'; };
   const u = $('#mvundo'); if (u) u.onclick = async () => { const x = M.moved.pop(); const ev = x && get(x.ev); if (ev) await softDelete(ev); toast(`Undone: ${x.code}`); viewMove(); };
@@ -3995,7 +4002,7 @@ function viewStorage() {
   $('#stdone').onclick = () => { S.stBox = null; viewStorage(); };
   $('#stscan').onclick = async () => {
     for (let n = 0; ; n++) {
-      const c = await openScanner(`Box ${box.data.box_no}: scan bag ${n + 1} (Cancel when done)`); if (!c) break;
+      const c = await openScanner(`Box ${box.data.box_no}: scan bag ${n + 1}`, undefined, { multi: true }); if (!c) break;
       if (c.startsWith('X-')) { scanFeedback('bad'); toast('That is a box label. Scan the bags'); continue; }
       const bg = live('bags').find(r => r.data.qr === c);
       if (!bg) { scanFeedback('bad'); toast(`${c} is not linked to a level yet`); continue; }
