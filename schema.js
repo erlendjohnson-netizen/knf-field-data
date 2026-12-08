@@ -568,6 +568,7 @@ const PHOTO_KINDS = {
   boxes: ['Label', 'Contents', 'Other'],
   tabulation: ['Tray (all artifacts)', 'Other'],
   historic_tabulation: ['Tray (all artifacts)', 'Other'],
+  sites: ['Site map', 'Overview', 'Other'],
   surffeatures: ['Overview', 'Plan view (top down)', 'Detail', 'Other'],
   features: ['Plan view (top down)', 'Bisect / profile', 'Field drawing', 'Overview', 'Other'],
   samples: ['In situ', 'Other'],

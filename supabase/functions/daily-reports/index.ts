@@ -2,8 +2,9 @@
 //
 // Every 15 minutes pg_cron calls this function with an empty body. For each day with an end-of-day bag check
 // it waits 30 minutes after the last check is finished (so every crew phone has time to sync), then emails
-// two PDFs to everyone whose "Email me the daily reports" switch is on:
-//   1. Daily field summary (STPs, units and levels, bags, special finds, features, what is still open)
+// the reports to everyone whose "Email me the daily reports" switch is on:
+//   1. Daily field report, a Word document: one section per site with a map, positive/negative and soils
+//      summaries, STP and unit tables, finds, and space for the field director's notes
 //   2. Bag check & box contents (missing bags by excavator, extra labels, what is in which box)
 // If there is field activity but no bag check, the reports go out at 9 pm instead (saying no check was done).
 // A later bag check on the same day sends an updated set. Nothing is sent for a day without new fieldwork,
@@ -17,6 +18,8 @@
 // delivers to the address the Resend account was made with.
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import { PDFDocument, StandardFonts, rgb } from 'npm:pdf-lib@1.17.1';
+import { dailyDocx, imageSize, type Img, type SiteSection } from './docxreport.ts';
+import { siteMapPng, toUTM, type MapPt, type MapShape } from './map.ts';
 
 const TZ = 'America/Chicago';
 const WAIT_MIN = 30, FALLBACK_HOUR = 21;
@@ -57,12 +60,31 @@ async function page(q: () => any): Promise<Rec[]> {
 async function loadDay(sb: any, table: string, day: string) {
   const lo = new Date(Date.parse(day + 'T00:00:00Z') - 864e5).toISOString(), hi = new Date(Date.parse(day + 'T00:00:00Z') + 2 * 864e5).toISOString();
   const recent = await page(() => sb.from(table).select(COLS).eq('deleted', false).gte('created_at', lo).lt('created_at', hi));
-  const base = await page(() => sb.from(table).select(COLS).eq('deleted', false).in('tbl', ['sites', 'excavations', 'boxes', 'subunits']));
+  const base = await page(() => sb.from(table).select(COLS).eq('deleted', false).in('tbl', ['sites', 'excavations', 'boxes', 'subunits', 'mappoints', 'surffeatures']));
   const byId = new Map<string, Rec>();
   [...base, ...recent].forEach(r => byId.set(r.id, r));
   const all = [...byId.values()];
   const today = all.filter(r => dayOf(r.created_at) === day);
   const checks = all.filter(r => r.tbl === 'daychecks' && (r.data.date || dayOf(r.created_at)) === day);
+  // the bag check was scanned but never finished in the app: rebuild it from the custody log (bags placed in boxes during the check)
+  if (!checks.length) {
+    const ev = all.filter(r => r.tbl === 'custody' && r.data.action === 'Placed in box' && /end-of-day bag check/i.test(r.data.notes || '') && dayOf(r.data.time || r.created_at) === day)
+      .sort((a, b) => (a.data.time || a.created_at).localeCompare(b.data.time || b.created_at));
+    if (ev.length) {
+      const scanned = ev.map(e => ({ code: e.data.item_qr, box: e.data.box_qr, time: e.data.time || e.created_at })), got = new Set(scanned.map(x => x.code));
+      const expected = all.filter(r => r.tbl === 'bags' && dayOf(r.created_at) === day);
+      const placedLater = new Set(all.filter(r => r.tbl === 'custody' && r.data.action === 'Placed in box').map(r => r.data.item_qr));
+      const miss = expected.filter(b => !got.has(b.data.qr) && !placedLater.has(b.data.qr)).map(b => {
+        const lv = b.parent_id ? byId.get(b.parent_id) : null, ex = lv?.parent_id ? byId.get(lv.parent_id) : null, st = b.site_id ? byId.get(b.site_id) : null;
+        return { code: b.data.qr, by: b.created_by || '?', site: st?.data.sitename || '?', exc: ex?.data.excavation_name || '', level: lv ? `${lv.data.excavation_unit || ''} L${lv.data.levelno ?? '?'}` : '', depth: lv ? `${lv.data.top_cm ?? '?'}-${lv.data.bgscm ?? '?'} cm` : '', contents: b.data.contents || '', date: dayOf(b.created_at) };
+      });
+      const sitesN = [...new Set(expected.map(b => byId.get(b.site_id || '')?.data.sitename).filter(Boolean))].join(', ');
+      checks.push({ id: 'from-custody', tbl: 'daychecks', site_id: null, parent_id: null, created_at: scanned[0].time, updated_at: scanned[scanned.length - 1].time, created_by: ev[0].data.to_person || ev[0].created_by,
+        data: { date: day, checked_by: ev[0].data.to_person || ev[0].created_by, started: scanned[0].time, finished: scanned[scanned.length - 1].time, sites: sitesN, boxes: [...new Set(scanned.map(x => x.box))].join(', '),
+          expected_n: expected.length, scanned_n: scanned.filter(x => expected.some(b => b.data.qr === x.code)).length, missing_n: miss.length, extra_n: 0, scanned, missing: miss, extras: [],
+          notes: 'This bag check was scanned but not finished in the app ("Finish check & make report" was not pressed), so it was rebuilt from the custody log. Bags bagged today count as expected.', partial: true } } as Rec);
+    }
+  }
   // bags scanned in today's checks may have been bagged earlier: fetch those bags and their levels
   const codes = [...new Set(checks.flatMap(c => (c.data.scanned || []).map((s: any) => s.code)))];
   const have = new Set(all.filter(r => r.tbl === 'bags').map(r => r.data.qr));
@@ -296,6 +318,155 @@ async function summaryPdf(D: Day, mode: string, sb: any) {
   return { pdf: await P.finish(), S };
 }
 
+// ---------- the Word report: one section per site ----------
+const numSort = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
+const soilOf = (l: Rec) => [l.data.munsell, l.data.soil_texture].filter(Boolean).join(' ').trim();
+function rangeTxt(a: number[]) { const v = a.filter(x => Number.isFinite(x)); if (!v.length) return ''; const lo = Math.min(...v), hi = Math.max(...v); return lo === hi ? `${lo}` : `${lo}-${hi}`; }
+function plural(n: number, w: string, ws = w + 's') { return `${n} ${n === 1 ? w : ws}`; }
+// "0-20 10YR 4/2 sandy loam; 20-45 10YR 6/4 loamy sand": consecutive levels with the same soil merged
+function soilSeq(levels: Rec[]) {
+  const lv = [...levels].sort((a, b) => n0(a.data.top_cm) - n0(b.data.top_cm)), out: { top: number; bot: number; s: string }[] = [];
+  let last = '';
+  lv.forEach(l => { const s0 = soilOf(l) || last; last = s0; const o = out[out.length - 1];
+    if (o && o.s === s0) o.bot = n0(l.data.bgscm); else out.push({ top: n0(l.data.top_cm), bot: n0(l.data.bgscm), s: s0 || '?' }); });
+  return out.map(o => `${o.top}-${o.bot}: ${o.s}`).join('; ');
+}
+function soilsText(levels: Rec[], ends: number[]) {
+  const out: string[] = [];
+  if (!levels.length) return ['No levels recorded yet.'];
+  const zones: [string, (l: Rec) => boolean][] = [['0-20 cmbs', l => n0(l.data.top_cm) < 20], ['20-50 cmbs', l => n0(l.data.top_cm) >= 20 && n0(l.data.top_cm) < 50], ['50 cmbs and deeper', l => n0(l.data.top_cm) >= 50]];
+  for (const [label, f] of zones) {
+    const z = levels.filter(f).filter(l => soilOf(l)); if (!z.length) continue;
+    const cnt = new Map<string, number>(); z.forEach(l => cnt.set(soilOf(l), (cnt.get(soilOf(l)) || 0) + 1));
+    const top = [...cnt].sort((a, b) => b[1] - a[1]);
+    out.push(`${label}: mostly ${top[0][0]} (${top[0][1]} of ${z.length} levels)${top.length > 1 ? `; also ${top.slice(1, 3).map(([k, n]) => `${k} (${n})`).join(', ')}` : ''}.`);
+  }
+  const cols = new Set(levels.map(l => l.data.munsell).filter(Boolean)), tex = new Set(levels.map(l => l.data.soil_texture).filter(Boolean));
+  const changes = levels.filter(l => l.data.soil_change).map(l => n0(l.data.top_cm));
+  const v: string[] = [`${plural(cols.size, 'Munsell colour')} and ${plural(tex.size, 'texture')} were recorded`];
+  if (changes.length) v.push(`a soil change was noted ${plural(changes.length, 'time')}, at ${rangeTxt(changes)} cmbs${changes.length > 2 ? ` (average ${Math.round(changes.reduce((a, b) => a + b, 0) / changes.length)})` : ''}`);
+  if (ends.length) v.push(`excavations ended at ${rangeTxt(ends)} cmbs (average ${Math.round(ends.reduce((a, b) => a + b, 0) / ends.length)})`);
+  out.push('Variation: ' + v.join('; ') + '.');
+  const mot = levels.filter(l => l.data.munsell2).length; if (mot) out.push(`A second colour (mottles or inclusions) was recorded in ${plural(mot, 'level')}: ${[...new Set(levels.map(l => l.data.munsell2).filter(Boolean))].slice(0, 5).join(', ')}.`);
+  return out;
+}
+async function siteSections(D: Day, sb: any, mode: string) {
+  const get = (id: string | null) => (id && D.byId.get(id)) || null;
+  const kids = (tbl: string, pid: string) => D.recs.filter(r => r.tbl === tbl && r.parent_id === pid);
+  const excName = (e: Rec | null) => e ? (e.data.excavation_name || e.data.excavationid || '?') : '?';
+  const lvToday = D.today.filter(r => r.tbl === 'levels');
+  const excToday = new Set<string>();
+  D.recs.filter(r => r.tbl === 'excavations' && !r.data.planned && (r.data.date === D.day || dayOf(r.created_at) === D.day)).forEach(r => excToday.add(r.id));
+  D.recs.filter(r => r.tbl === 'excavations' && r.data.planned_dug && dayOf(r.updated_at) === D.day).forEach(r => excToday.add(r.id));
+  lvToday.forEach(l => l.parent_id && excToday.add(l.parent_id));
+  const siteIds = [...new Set([...[...excToday].map(id => get(id)?.site_id), ...D.today.filter(r => r.site_id && r.tbl !== 'sites').map(r => r.site_id)].filter(Boolean))] as string[];
+  const out: SiteSection[] = [];
+  for (const sid of siteIds.sort((a, b) => numSort(get(a)?.data.sitename || '', get(b)?.data.sitename || ''))) {
+    const site = get(sid), sn = site?.data.sitename || '?';
+    const excs = [...excToday].map(get).filter((e): e is Rec => !!e && e.site_id === sid);
+    const stps = excs.filter(e => !isUnit(e.data)).sort((a, b) => numSort(excName(a), excName(b))), units = excs.filter(e => isUnit(e.data)).sort((a, b) => numSort(excName(a), excName(b)));
+    const lvOf = (e: Rec) => kids('levels', e.id);
+    const cnt = (e: Rec) => lvOf(e).reduce((a, l) => a + n0(l.data.field_count), 0);
+    const result = (e: Rec) => e.data.not_excavated_reason && !lvOf(e).length ? 'not dug' : (e.data.positive || cnt(e) > 0 || lvOf(e).some(l => l.data.artifacts)) ? 'positive' : (lvOf(e).length && (e.data._status === 'complete' || lvOf(e).some(l => l.data.terminal_level))) ? 'negative' : 'in progress';
+    const pos = stps.filter(e => result(e) === 'positive'), neg = stps.filter(e => result(e) === 'negative'), nod = stps.filter(e => result(e) === 'not dug'), prog = stps.filter(e => result(e) === 'in progress');
+    const artDepth = (e: Rec) => rangeTxt(lvOf(e).filter(l => l.data.artifacts).flatMap(l => [n0(l.data.top_cm), n0(l.data.bgscm)]));
+    // summary
+    const summ: string[] = [];
+    const lvUnits = lvToday.filter(l => units.some(u => u.id === l.parent_id));
+    summ.push(`${stps.length ? `${plural(stps.length, 'STP')} worked today` : 'No STPs today'}${units.length ? `; ${plural(units.length, 'unit')} worked (${plural(lvUnits.length, 'level')})` : ''}.`);
+    const allStps = D.recs.filter(r => r.tbl === 'excavations' && r.site_id === sid && !isUnit(r.data) && !r.data.planned), allPos = allStps.filter(e => result(e) === 'positive').length;
+    const planned = D.recs.filter(r => r.tbl === 'excavations' && r.site_id === sid && r.data.planned && !r.data.planned_dug).length;
+    if (allStps.length > stps.length || planned) summ.push(`At this site so far: ${plural(allStps.length, 'STP')} (${allPos} positive)${planned ? `, ${planned} planned STP${planned > 1 ? 's' : ''} not dug yet` : ''}.`);
+    // positive / negative
+    const pn: string[] = [];
+    if (stps.length) {
+      pn.push(`${plural(stps.length, 'STP')}: ${pos.length} positive, ${neg.length} negative${nod.length ? `, ${nod.length} not dug` : ''}${prog.length ? `, ${prog.length} not finished` : ''}${stps.length - nod.length - prog.length ? ` (${Math.round(pos.length / Math.max(1, stps.length - nod.length - prog.length) * 100)}% of those dug were positive)` : ''}.`);
+      if (pos.length) pn.push('Positive: ' + pos.map(e => `${excName(e)} (${plural(cnt(e), 'artifact')}${artDepth(e) ? `, ${artDepth(e)} cmbs` : ''})`).join('; ') + '.');
+      if (neg.length) pn.push('Negative: ' + neg.map(excName).join(', ') + '.');
+      if (nod.length) pn.push('Not dug: ' + nod.map(e => `${excName(e)} (${e.data.not_excavated_reason})`).join('; ') + '.');
+      if (prog.length) pn.push('Not finished: ' + prog.map(excName).join(', ') + '.');
+      const artLv = stps.flatMap(lvOf).filter(l => l.data.artifacts);
+      if (artLv.length) { const bins = new Map<string, number>(); artLv.forEach(l => { const k = `${l.data.top_cm}-${l.data.bgscm}`; bins.set(k, (bins.get(k) || 0) + Math.max(1, n0(l.data.field_count))); }); const best = [...bins].sort((a, b) => b[1] - a[1])[0];
+        pn.push(`STP artifacts came from ${rangeTxt(artLv.flatMap(l => [n0(l.data.top_cm), n0(l.data.bgscm)]))} cmbs; the most from ${best[0]} cmbs.`); }
+    }
+    units.forEach(u => { const lv = lvToday.filter(l => l.parent_id === u.id), c = lv.reduce((a, l) => a + n0(l.data.field_count), 0);
+      pn.push(`${excName(u)}: ${plural(lv.length, 'level')} today${lv.length ? ` (${rangeTxt(lv.flatMap(l => [n0(l.data.top_cm), n0(l.data.bgscm)]))} cmbs)` : ''}, ${plural(c, 'artifact')} in the field count; ${u.data._status === 'complete' ? 'closed out' : 'still open'}.`); });
+    if (!pn.length) pn.push('No excavations today.');
+    // soils from every level of the STPs and units worked today
+    const lvAll = excs.flatMap(lvOf);
+    const ends = stps.filter(e => lvOf(e).length).map(e => n0(e.data.depthcm) || Math.max(...lvOf(e).map(l => n0(l.data.bgscm))));
+    const soils = soilsText(lvAll, ends);
+    soils.push('(Written from the level records. Add field observations: horizons, clay, gravels, disturbance, water table.)');
+    // tables
+    const bagsOf = (l: Rec) => kids('bags', l.id).map(b => b.data.qr).filter(Boolean);
+    const stpRows = stps.map(e => [excName(e), dash(e.data.depthcm ?? (lvOf(e).length ? Math.max(...lvOf(e).map(l => n0(l.data.bgscm))) : '')), result(e) === 'not dug' ? `not dug: ${e.data.not_excavated_reason}` : result(e), cnt(e) ? String(cnt(e)) + (lvOf(e).some(l => l.data.special_find) ? ' (special find)' : '') : '-', soilSeq(lvOf(e)) || '-', lvOf(e).flatMap(bagsOf).join(', ') || '-', dash(e.data.crew || e.created_by)]);
+    const unitRows = lvUnits.sort((a, b) => numSort(excName(get(a.parent_id)) + (a.data.excavation_unit || '') + String(a.data.levelno).padStart(3, '0'), excName(get(b.parent_id)) + (b.data.excavation_unit || '') + String(b.data.levelno).padStart(3, '0')))
+      .map(l => [`${excName(get(l.parent_id))} ${l.data.excavation_unit || ''}`, dash(l.data.levelno), `${dash(l.data.top_cm)}-${dash(l.data.bgscm)}`, soilOf(l) || (l.data.soil_change ? '' : 'same as above'), l.data.artifacts ? `${l.data.field_count ?? '?'}${l.data.special_find ? ' (SF)' : ''}` : 'none', bagsOf(l).join(', ') || dash(l.data.bag_qr), dash(l.created_by)]);
+    const sfRows = lvToday.filter(l => l.data.special_find && excs.some(e => e.id === l.parent_id)).map(l => { const e = get(l.parent_id); return [`${excName(e)} ${l.data.excavation_unit || ''} L${dash(l.data.levelno)} (${dash(l.data.top_cm)}-${dash(l.data.bgscm)} cm)`, dash(l.data.special_find_desc), bagsOf(l).join(', ') || '-', D.recs.some(p => p.tbl === 'photos' && p.parent_id === l.id) ? 'yes' : 'no']; });
+    const featRows = D.today.filter(f => f.tbl === 'features' && f.site_id === sid).map(f => { const e = get(f.parent_id); return [`Fea. ${dash(f.data.featurnumbersite)}`, `${excName(e)}${f.data.excavation_unit || ''}${f.data.levelno != null && f.data.levelno !== '' ? ' L' + f.data.levelno : ''}`, f.data.feature_type === 'Other' ? dash(f.data.feature_type_other) : dash(f.data.feature_type), dash(f.data.munsell), dash(f.data.description), D.recs.some(p => p.tbl === 'photos' && p.parent_id === f.id) ? 'yes' : 'no']; });
+    const open: string[] = [];
+    units.filter(u => u.data._status !== 'complete').forEach(u => open.push(`${excName(u)} still open (deepest level ${Math.max(0, ...lvOf(u).map(l => n0(l.data.bgscm)))} cmbs)`));
+    stps.filter(e => e.data._status !== 'complete' && result(e) !== 'not dug').forEach(e => open.push(`${excName(e)} not closed out${(e.data._missing || []).length ? ': ' + e.data._missing.slice(0, 3).join('; ') : ''}`));
+    // map: every excavation at the site, today's ringed; surface features; boundary points
+    const P = (d: any) => { const lat = Number(d.lat), lon = Number(d.lon); if (Number.isFinite(lat) && Number.isFinite(lon) && lat) return toUTM(lat, lon); const e = Number(d.utme), n = Number(d.utmn); return e > 1e5 && n > 1e6 ? { e, n } : null; };
+    const pts: MapPt[] = [], shapes: MapShape[] = [];
+    D.recs.filter(r => r.tbl === 'excavations' && r.site_id === sid).forEach(e => {
+      if (e.data.planned && !e.data.planned_dug) { const te = Number(e.data.target_e), tn = Number(e.data.target_n); if (te > 1e5) pts.push({ e: te, n: tn, kind: 'planned', label: excName(e) }); return; }
+      const q = P(e.data); if (!q) return; const r = result(e);
+      pts.push({ ...q, kind: isUnit(e.data) ? 'unit' : r === 'positive' ? 'stp+' : r === 'negative' ? 'stp-' : r === 'not dug' ? 'nodig' : 'stp0', label: excName(e).replace(/^STP\s*/i, isUnit(e.data) ? '' : ''), today: excToday.has(e.id) });
+    });
+    D.recs.filter(r => r.tbl === 'mappoints' && r.site_id === sid).forEach(m => { const q = P(m.data); if (!q) return; pts.push({ ...q, kind: m.data.kind === 'Boundary' ? 'bnd' : 'point', label: m.data.kind === 'Boundary' ? '' : (m.data.label || m.data.kind || '') }); });
+    D.recs.filter(r => r.tbl === 'surffeatures' && r.site_id === sid).forEach(f => {
+      const ol = Array.isArray(f.data.outline) ? f.data.outline : []; if (ol.length > 1 && f.data.shape !== 'Point only') shapes.push({ closed: !String(f.data.shape || 'Outline').startsWith('Line'), pts: ol.map((q: number[]) => toUTM(q[0], q[1])) });
+      const q = P(f.data) || (ol.length ? toUTM(ol.reduce((a: number, x: number[]) => a + x[0], 0) / ol.length, ol.reduce((a: number, x: number[]) => a + x[1], 0) / ol.length) : null); if (q) pts.push({ ...q, kind: 'sf', label: 'SF' + (f.data.sf_no ?? '') });
+    });
+    let map: Img | null = null;
+    if (pts.filter(p => p.kind !== 'planned').length) { const png = await siteMapPng(`${sn} - ${D.day}`, pts, shapes); if (png) map = { bytes: png, w: 1400, h: 1000, type: 'png', caption: `${sn}: excavations to date (ringed = worked today). Labels are STP numbers. Positions from the app's GPS captures; not a survey-grade map.` }; }
+    // maps the crew made and attached to the site as "Site map" photos (the newest two)
+    const userMaps: Img[] = [];
+    const { data: mp } = await sb.from(mode === 'test' ? 'records_test' : 'records').select('id,data,created_at').eq('deleted', false).eq('tbl', 'photos').eq('parent_id', sid).order('created_at', { ascending: false }).limit(10);
+    for (const m of (mp || []).filter((m: any) => /map/i.test(m.data?.kind || '') && m.data?.path).slice(0, 2)) {
+      const { data } = await sb.storage.from('photos').download((mode === 'test' ? 'test/' : '') + m.data.path); if (!data) continue;
+      const b = new Uint8Array(await data.arrayBuffer()), sz = imageSize(b); if (sz) userMaps.push({ bytes: b, ...sz, caption: `${sn}: ${m.data.caption || 'site map'} (added ${dayOf(m.created_at)})` });
+    }
+    out.push({ name: sn + (site?.data.site_name ? ` (${site.data.site_name})` : ''), sub: [site?.data.district, site?.data.parish && site.data.parish + ' Parish', site?.data.usgsquad && site.data.usgsquad !== 'Unknown (find later)' ? site.data.usgsquad + ' quad' : ''].filter(Boolean).join(' · '),
+      summary: summ, posneg: pn, soils, stpRows, unitRows, sfRows, featRows, open, map, userMaps });
+  }
+  return out;
+}
+async function reportDocx(D: Day, mode: string, sb: any) {
+  const S = summary(D), get = (id: string | null) => (id && D.byId.get(id)) || null;
+  const fd = D.recs.filter(r => r.tbl === 'fielddays' && r.data.date === D.day);
+  const crew = [...new Set(fd.flatMap(f => (f.data.crew || []).map((c: any) => c.name)))];
+  const t2 = (x: string) => { const m = /^(\d+):(\d+)/.exec(x || ''); if (!m) return ''; const h = +m[1]; return `${h % 12 || 12}:${m[2]} ${h < 12 ? 'am' : 'pm'}`; };
+  const hours = fd.length ? fd.map(f => `${t2(f.data.start_time)} - ${t2((f.data.crew || [])[0]?.end || '')}${f.data.day_status === 'open' ? ' (day still open)' : ''}`).join(', ') : S.hours;
+  const header: [string, string][] = [['Date', longDay(D.day)], ['District', S.districts.join(', ') || '-'], ['Lead', [...new Set(fd.map(f => f.data.lead))].join(', ') || '-'], ['Parish', S.parishes.join(', ') || '-'],
+    ['Crew', crew.join(', ') || S.people.join(', ') || '-'], ['Hours', hours || '-'], ['Sites / areas', S.sites.join(', ') || '-'], ['Where', fd.map(f => f.data.where).filter(Boolean).join('; ') || '-']];
+  const glance: [string, string][] = [['STPs', S.counts[0]], ['Units', S.counts[1]], ['Levels', S.counts[2]], ['Bags', S.counts[3]], ['Special finds', S.counts[4]], ['Features', S.counts[5]], ['Photos', S.counts[6]]];
+  const dayNotes = fd.map(f => f.data.notes).filter(Boolean);
+  const sites = await siteSections(D, sb, mode);
+  // bag check in brief (the full check is the PDF)
+  const bag: string[] = [], bagMissing: string[][] = [];
+  if (!D.checks.length) bag.push('No end-of-day bag check was done (none was finished in the app, and no bags were scanned into a box during a check).');
+  D.checks.forEach(c => { const d = c.data;
+    bag.push(`${d.partial ? 'Bag check (rebuilt from the scans: it was not finished in the app)' : 'Bag check'} by ${dash(d.checked_by)}, ${timeOf(d.started || c.created_at)}-${timeOf(d.finished || c.created_at)}: ${dash(d.scanned_n ?? (d.scanned || []).length)} of ${dash(d.expected_n)} expected bags scanned into box ${dash(d.boxes)}; ${n0(d.missing_n)} missing, ${n0(d.extra_n)} extra labels. Sites: ${dash(d.sites)}.`);
+    (d.missing || []).forEach((m: any) => bagMissing.push([dash(m.by), dash(m.code), `${m.site || ''} ${m.exc || ''} ${m.level || ''} ${m.depth ? '(' + m.depth + ')' : ''}`.trim(), dash(m.contents)]));
+    if (d.notes) bag.push(d.notes); });
+  if (D.checks.length) bag.push('The full bag check with box contents is in the attached PDF.');
+  // photos of special finds and features
+  const photos: Img[] = [];
+  const targets = new Map<string, string>();
+  D.today.filter(r => r.tbl === 'levels' && r.data.special_find).forEach(l => { const e = get(l.parent_id); targets.set(l.id, `Special find: ${get(e?.site_id ?? null)?.data.sitename || ''} ${e?.data.excavation_name || ''} ${l.data.excavation_unit || ''} L${l.data.levelno ?? '?'}`); });
+  D.today.filter(r => r.tbl === 'features').forEach(f => { const e = get(f.parent_id); targets.set(f.id, `Feature ${f.data.featurnumbersite ?? '?'}: ${get(e?.site_id ?? null)?.data.sitename || ''} ${e?.data.excavation_name || ''}`); });
+  for (const ph of D.recs.filter(r => r.tbl === 'photos' && r.parent_id && targets.has(r.parent_id) && r.data.path).slice(0, 12)) {
+    const { data } = await sb.storage.from('photos').download((mode === 'test' ? 'test/' : '') + ph.data.path); if (!data) continue;
+    const b = new Uint8Array(await data.arrayBuffer()), sz = imageSize(b); if (sz) photos.push({ bytes: b, ...sz, caption: `${targets.get(ph.parent_id!)} · ${ph.data.kind || 'photo'}${ph.data.caption ? ' · ' + ph.data.caption : ''}` });
+  }
+  const made = `${longDay(dayOf(new Date().toISOString()))} ${timeOf(new Date().toISOString())}`;
+  const doc = await dailyDocx({ day: D.day, dayLong: longDay(D.day), test: mode === 'test', made, header, glance, dayNotes, sites, bag, bagMissing, open: S.open.filter(o => /^Missing bag/.test(o)), photos });
+  return { doc, S };
+}
+
 async function bagPdf(D: Day, mode: string) {
   const made = `${longDay(dayOf(new Date().toISOString()))} ${timeOf(new Date().toISOString())}`;
   const P = await newPdf(`KNF bag check ${D.day}`, mode, made);
@@ -343,18 +514,18 @@ async function recipients(sb: any) {
 }
 async function build(sb: any, day: string, mode: string) {
   const D = await loadDay(sb, mode === 'test' ? 'records_test' : 'records', day);
-  const { pdf: sum, S } = await summaryPdf(D, mode, sb), bag = await bagPdf(D, mode);
+  const { doc, S } = await reportDocx(D, mode, sb), bag = await bagPdf(D, mode);
   const tag = mode === 'test' ? '_TEST' : '';
-  return { D, S, files: [{ name: `KNF_daily_summary_${day}${tag}.pdf`, pdf: sum }, { name: `KNF_bag_check_${day}${tag}.pdf`, pdf: bag }] };
+  return { D, S, files: [{ name: `KNF_daily_report_${day}${tag}.docx`, pdf: doc }, { name: `KNF_bag_check_${day}${tag}.pdf`, pdf: bag }] };
 }
 async function deliver(sb: any, day: string, mode: string, to: { email: string; name?: string }[]) {
   const { D, S, files } = await build(sb, day, mode);
   const miss = D.checks.reduce((s, c) => s + n0(c.data.missing_n), 0), extra = D.checks.reduce((s, c) => s + n0(c.data.extra_n), 0);
-  const subject = `${mode === 'test' ? '[TEST] ' : ''}KNF daily report ${day}${D.checks.length ? ` · ${miss ? miss + ' bag' + (miss > 1 ? 's' : '') + ' missing' : 'all bags checked'}` : ' · no bag check'}`;
+  const subject = `${mode === 'test' ? '[TEST] ' : ''}KNF daily report ${day}${D.checks.length ? ` · ${miss ? miss + ' bag' + (miss > 1 ? 's' : '') + ' missing' : 'all bags checked'}${D.checks.some(c => c.data.partial) ? ' (check not finished in the app)' : ''}` : ' · no bag check'}`;
   const html = `<p>KNF Phase II field reports for <b>${longDay(day)}</b>${mode === 'test' ? ' (<b>test mode data</b>)' : ''}.</p>
     <p>Sites / areas: ${clean(S.sites.join(', ') || '-')}<br>STPs ${S.counts[0]} · units ${S.counts[1]} · levels ${S.counts[2]} · bags ${S.counts[3]} · special finds ${S.counts[4]} · features ${S.counts[5]}<br>
     Bag check: ${D.checks.length ? `${miss} missing, ${extra} extra` : '<b>not done</b>'}</p>
-    <p>Two PDFs attached: the daily summary, and the bag check with box contents.</p>
+    <p>Attached: the daily field report (Word: one section per site with a map, positive/negative and soils summaries, and space for notes), and the bag check with box contents (PDF).</p>
     <p style="color:#777;font-size:12px">You get these because "Email me the daily reports" is on for you in the KNF Field Data app (Settings). Switch it off there to stop them.</p>`;
   const sent: string[] = [], failed: string[] = [];
   for (const p of to) { try { await sendMail(p.email, subject, html, files); sent.push(p.email); } catch (e) { failed.push(`${p.email}: ${(e as Error).message}`); } }
