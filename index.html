@@ -1744,7 +1744,7 @@ function formView(rec, isNew, opts = {}) {
   }
   const doSave = async (mode, next) => { // mode: 'finish' | 'draft'
     let nd = current();
-    const wasStatus = rec.data._status;
+    const wasStatus = rec.data._status; let goFix = false;
     const v = validate(rec.tbl, nd, rec);
     showMsgs(form, v);
     if (Object.keys(v.errs).length) { showMissing(form, completeness(rec, nd).filter(x => !isAfter(x)), v.errs); return; }
@@ -1780,8 +1780,8 @@ function formView(rec, isNew, opts = {}) {
     if (mode === 'finish' && !(st === 'complete' || (isExc && st === 'open'))) { showMissing(form, miss, v.errs); return; }
     if (mode === 'finish' && isExc && st === 'open' && !isNew && !nd.planned && miss.length && !isUnit(nd)) {   // trying to close it out, but things are missing
       const nm = TABLES.excavations.title(nd), fixable = missItems(form, miss).some(it => it.el);
-      const fixNow = await ask(`⛔ ${nm} is NOT closed out yet.\n\nStill needed:\n• ${miss.join('\n• ')}\n\nYou can save it as OPEN and finish later, but it will not count as closed.`, fixable ? 'Fix it now' : 'Back to the form', 'Save it as open');
-      if (fixNow) { showMissing(form, miss); return; }
+      const fixNow = await ask(`⛔ ${nm} is NOT closed out yet.\n\nStill needed:\n• ${miss.join('\n• ')}\n\nFill them all in on one screen, or save it as OPEN and finish later (it will not count as closed).`, 'Fill them in on one screen', 'Save it as open');
+      if (fixNow) goFix = true;   // save what is on this form (as open), then open the fill-in screen
     }
     nd._status = mode === 'draft' && st !== 'draft' && !isExc ? 'draft' : st;
     if (mode === 'draft' && isExc && st !== 'draft') nd._status = 'draft';
@@ -1808,6 +1808,7 @@ function formView(rec, isNew, opts = {}) {
     if (rec.tbl === 'boxes' && isNew) await custodyEvent(nd.qr, 'box', 'Transferred', { location: nd.location, notes: 'Box registered' });
     S.formDirty = false;
     toast(nd._status === 'draft' ? '⚠ Saved UNFINISHED: not sent to the project' : nd._status === 'open' ? (isNew ? 'Saved: excavation open' : isUnit(nd) ? `Saved ✓ · ${TABLES.excavations.title(nd)} is still open: close it with “Close out unit…” (${miss.length} left)` : `⚠ Saved but NOT closed out: ${TABLES.excavations.title(nd)} is still open (${miss.length} left)`) : rec.tbl === 'excavations' ? `✓ ${TABLES.excavations.title(nd)} closed out` : 'Finished ✓');
+    if (goFix) { location.hash = '#/fix/' + rec.id; return; }
     if (rec.tbl === 'levels' && nd._status === 'complete' && newSiteDue(get(rec.parent))) { const go = await newSitePrompt(get(rec.parent)); if (go) { location.hash = go; return; } }
     if (featAfter && mode === 'finish') { toast('Level finished ✓ Now record the feature'); location.hash = `#/new/features/${rec.parent}?lv=${rec.id}`; return; }
     if (S._winAfter && rec.tbl === 'levels') { const w = S._winAfter; S._winAfter = null; location.hash = `#/window/${w.exc}?of=${encodeURIComponent(w.of)}`; return; }
@@ -1817,7 +1818,7 @@ function formView(rec, isNew, opts = {}) {
       location.hash = `#/closed/${rec.parent}?su=${encodeURIComponent(String(nd.excavation_unit || '').toUpperCase())}`; return;
     }
     if (rec.tbl === 'levels' && nd.terminal_level && nd._status === 'complete' && parent?.tbl === 'excavations' && !isUnit(parent.data) && parent.data._status !== 'complete') {
-      toast(`Last level saved ✓ Now close out ${TABLES.excavations.title(parent.data)}`); location.hash = `#/edit/${rec.parent}?closeout=1`; return;
+      toast(`Last level saved ✓ Now close out ${TABLES.excavations.title(parent.data)}`); location.hash = `#/fix/${rec.parent}?from=terminal`; return;
     }
     if (rec.tbl === 'excavations' && !isNew && nd._status === 'complete' && wasStatus !== 'complete') { location.hash = `#/closed/${rec.id}`; return; }
     if (next) { const h = `#/new/${rec.tbl}/${rec.parent}`; if (location.hash === h) render(); else location.hash = h; }
@@ -1871,7 +1872,7 @@ function upTarget(seg) {
     case 'rec': return recUp(get(seg[1]));
     case 'edit': return here(seg[1]);
     case 'new': return seg[2] ? here(seg[2]) : null;
-    case 'closeout': case 'closed': case 'window': return here(seg[1]);
+    case 'closeout': case 'closed': case 'window': case 'fix': return here(seg[1]);
     case 'catalog': return seg[1] ? here(seg[1]) : null;
     case 'fieldday': case 'timesheet': case 'week': case 'places': return ['#/hours', 'Time'];
     default: return null;
@@ -2001,9 +2002,9 @@ function bindFinish(r) {
 }
 function checklistHTML(r) {
   const miss = completeness(r, isUnit(r.data) ? { ...r.data, ...unitAutoVals(r) } : r.data);
-  if (isUnit(r.data) && r.data._status !== 'complete') return `<div id="cl">${miss.length ? `<div class="check"><b>To close out (${miss.length} left):</b> <span class="help">tap an item to fix it</span><ul style="margin:4px 0 0;padding-left:18px">${miss.map(x => `<li><a href="#/closeout/${r.id}" data-cogo="${closeoutSection(x)[0]}">${esc(x)}</a></li>`).join('')}</ul>${depthGaps(r).map(depthGapHTML).join('')}<div class="btns"><a class="btn sm" href="#/closeout/${r.id}">Open the close-out checklist</a></div></div>` : `<div class="check okc">All checks pass. Press “Close out unit…” to close it.</div>`}</div>`;
+  if (isUnit(r.data) && r.data._status !== 'complete') return `<div id="cl">${miss.length ? `<div class="check"><b>To close out (${miss.length} left):</b> <span class="help">tap an item to fix it</span><ul style="margin:4px 0 0;padding-left:18px">${miss.map(x => `<li><a href="#/closeout/${r.id}" data-cogo="${closeoutSection(x)[0]}">${esc(x)}</a></li>`).join('')}</ul>${depthGaps(r).map(depthGapHTML).join('')}<div class="btns"><a class="btn sm" href="#/closeout/${r.id}">Open the close-out checklist</a><a class="btn sm sec" href="#/fix/${r.id}">✎ Fill in the blanks on one screen</a></div></div>` : `<div class="check okc">All checks pass. Press “Close out unit…” to close it.</div>`}</div>`;
   const stale = (r.data._status === 'complete') !== !miss.length;
-  return `<div id="cl">${miss.length ? `<div class="check"><b>${r.data._status === 'complete' ? 'Now incomplete' : `⛔ Not closed out: ${miss.length} left`}:</b> <span class="help">tap an item to go to it</span><ul style="margin:4px 0 0;padding-left:18px">${miss.map(x => `<li><a href="#/edit/${r.id}?go=${encodeURIComponent(x)}">${esc(x)}</a></li>`).join('')}</ul>${r.tbl === 'excavations' ? depthGaps(r).map(depthGapHTML).join('') : ''}</div>`
+  return `<div id="cl">${miss.length ? `<div class="check"><b>${r.data._status === 'complete' ? 'Now incomplete' : `⛔ Not closed out: ${miss.length} left`}:</b> <span class="help">tap an item to go to it</span><ul style="margin:4px 0 0;padding-left:18px">${miss.map(x => `<li><a href="#/edit/${r.id}?go=${encodeURIComponent(x)}">${esc(x)}</a></li>`).join('')}</ul>${r.tbl === 'excavations' ? depthGaps(r).map(depthGapHTML).join('') + `<div class="btns"><a class="btn" href="#/fix/${r.id}">✎ Fill in everything missing on one screen</a></div>` : ''}</div>`
     : `<div class="check okc">All checks pass${r.data._status !== 'complete' ? (isUnit(r.data) ? '. Press “Close out unit…” to close it.' : '. Open “Edit / close out” and save to mark it complete.') : ' ✓'}</div>`}</div>`;
 }
 function labSection(l) {
@@ -2155,7 +2156,7 @@ async function viewSettings() {
       <div class="btns"><button class="btn" id="demo">Load practice data</button><a class="btn sec" href="#/testplan">Test checklist</a>${s.test_only ? '' : '<button class="btn sec" id="tmoff">Leave test mode</button>'}</div>`
       : `<p class="help">Practise or test the app without touching project data. Test mode has its own storage on this device and its own table on the server.</p><div class="btns"><button class="btn sec" id="tmon">Switch to test mode</button></div>`}</div>
     <h3>Reference</h3><div class="btns"><a class="btn sec" href="#/parishes">Parish numbers (ID code key)</a><a class="btn sec" href="#/offline">Offline maps (imagery)</a></div>
-    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.68 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
+    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.69 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
   if ($('#s_rep')) CORE.myProfile().then(p => {
     const cb = $('#s_rep'); if (!cb || !p) return;
     cb.checked = reportsOn(p); cb.disabled = false; $('#s_rep_h').textContent = `Sent to ${p.email}.`;
@@ -2522,7 +2523,7 @@ function viewUnitCloseout(id) {
   const bad = new Set(miss.map(m => closeoutSection(m)[0]));
   const H = (sid, n, t) => `<h3 id="${sid}" style="scroll-margin-top:70px">${n} · ${t}${bad.has(sid) ? ' <span style="color:var(--bad)">✗ needs attention</span>' : ' <span style="color:var(--ok)">✓</span>'}</h3>`;
   const leftHTML = miss.length ? `<div class="card" id="coleft" style="border:2px solid var(--bad);margin-top:8px"><b style="color:var(--bad);font-size:17px">⛔ ${esc(nm)} is NOT closed yet: ${miss.length} thing${miss.length > 1 ? 's' : ''} left</b>
-      <ul style="margin:6px 0 0;padding-left:18px">${miss.map(m => { const [sid, lab] = closeoutSection(m); return `<li style="margin:3px 0">${esc(m)} <a href="javascript:void 0" data-goto="${sid}" style="white-space:nowrap">→ ${esc(lab)}</a></li>`; }).join('')}</ul></div>`
+      <ul style="margin:6px 0 0;padding-left:18px">${miss.map(m => { const [sid, lab] = closeoutSection(m); return `<li style="margin:3px 0">${esc(m)} <a href="javascript:void 0" data-goto="${sid}" style="white-space:nowrap">→ ${esc(lab)}</a></li>`; }).join('')}</ul>${all.some(l => l.data._status === 'draft') || miss.some(m => /^Location|^Excavators|^Feature box|^Dateable|^Bag record/.test(m)) ? `<div class="btns"><a class="btn sm" href="#/fix/${id}">✎ Fill in the unfinished levels and blanks on one screen</a></div>` : ''}</div>`
     : `<div class="card" style="border:2px solid var(--ok);margin-top:8px"><b style="color:var(--ok)">✓ Everything checks out.</b> Press “Close out ${esc(nm)}” at the bottom.</div>`;
   const ok = !miss.length;
   const tick = v => `<span style="font-size:20px;color:${v ? 'var(--ok)' : 'var(--bad)'};width:24px;display:inline-block">${v ? '✓' : '✗'}</span>`;
@@ -2635,6 +2636,169 @@ function viewUnitCloseout(id) {
     d._missing = []; d._status = 'complete'; d.closed_at = now(); d.closed_by = me();
     e.data = d; await save(e); location.hash = '#/closed/' + id;
   };
+}
+/* ================= one screen to fill in everything still missing before an STP or unit is closed =================
+   Every blank field on the excavation and on its unfinished levels, the photos still needed, and the open decisions
+   (last level, feature / sample boxes, bags), all on one page with one Save. What can only be done in the ground
+   (more levels, a sterile window, drawings) is listed at the bottom with a link. */
+const FIX_PHOTO = { 'Photo of the STP wall (profile)': 'Wall profile', [MSG_OVERVIEW]: 'Overview', [MSG_FLOOR]: 'Floor (final)', 'Photo of the special find': 'Special find', 'Photo of the level (floor or profile)': 'Level floor' };
+const munPick = box => { const g = p => box.querySelector(`[data-p="${p}"]`); if (g('hue').value === 'other') return g('txt').value.trim().toUpperCase().replace(/\s+/g, ' '); return g('hue').value && g('val').value && g('chr').value ? `${g('hue').value} ${g('val').value}/${g('chr').value}` : ''; };
+function munSyncIn(box, scope) { const o = box.querySelector('[data-p="hue"]').value === 'other'; ['val', 'chr'].forEach(p => box.querySelector(`[data-p="${p}"]`).classList.toggle('hidden', o)); box.querySelector('span')?.classList.toggle('hidden', o); box.querySelector('[data-p="txt"]').classList.toggle('hidden', !o); const h = scope.querySelector('#' + box.dataset.for); if (h) h.value = munPick(box); }
+const levelName = l => `${isUnit(get(l.parent)?.data) ? 'Subunit ' + (l.data.excavation_unit || '?') + ' · ' : ''}Level ${l.data.levelno ?? '?'}${l.data.top_cm != null || l.data.bgscm != null ? ` (${fmtCm(l.data.top_cm)}–${fmtCm(l.data.bgscm)} cmbs)` : ''}`;
+function viewFixAll(id, qs) {
+  const e = get(id); if (!e || e.tbl !== 'excavations') return notFound();
+  const unit = isUnit(e.data), nm = TABLES.excavations.title(e.data), fromTerm = new URLSearchParams(qs || '').get('from') === 'terminal';
+  setTitle('Fill in: ' + nm);
+  // pending edits survive re-drawing the page (after a photo, a bag scan, a depth fix…)
+  LABELKEY[MSG_AZ] = 'azimuth';
+  const st = S.fixState?.id === id && Date.now() - S.fixState.t < 30 * 60e3 ? S.fixState : (S.fixState = { id, data: {}, term: null });
+  st.t = Date.now();
+  const levelsAll = () => kids(id, 'levels').sort((a, b) => (euIndex(a.data.excavation_unit) - euIndex(b.data.excavation_unit)) || (num(a.data.levelno) - num(b.data.levelno)));
+  const draftOf = r => ({ ...r.data, ...(st.data[r.id] || {}) });
+  // the excavation's starting values: for an STP the depth and result come from the levels (as at close-out)
+  if (!st.data[id]) {
+    const lv = levelsAll(), d0 = {};
+    if (!unit && lv.length) { const deepest = Math.max(...lv.map(l => num(l.data.bgscm) || 0)); if (blank(e.data.depthcm) && deepest) d0.depthcm = deepest; if (e.data.positive == null || e.data.positive === '') d0.positive = lv.some(l => l.data.artifacts) ? 1 : 0; }
+    st.data[id] = d0;
+  }
+  // try the pending edits on the real records for a moment, to see what would still be missing
+  const simulate = fn => {
+    const keep = new Map(); const put = (r, d) => { keep.set(r, r.data); r.data = d; };
+    for (const [rid, patch] of Object.entries(st.data)) { const r = get(rid); if (r && Object.keys(patch).length) put(r, compute(r.tbl, { ...r.data, ...patch }, { site: get(r.site), parentRec: r.parent ? get(r.parent) : null, self: r })); }
+    const lv = levelsAll();
+    if (st.term) lv.forEach(l => { if (String(l.data.excavation_unit || 'A') === String(get(st.term)?.data.excavation_unit || 'A')) { if (!keep.has(l)) keep.set(l, l.data); l.data = { ...l.data, terminal_level: l.id === st.term ? 1 : 0 }; } });
+    for (const l of lv) { if (l.data._status !== 'draft') continue; const m = completeness(l, l.data); if (!m.length || m.every(x => x === FEAT_MISS)) { if (!keep.has(l)) keep.set(l, l.data); l.data = { ...l.data, _status: 'complete' }; } }
+    try { return fn(); } finally { for (const [r, d] of keep) r.data = d; }
+  };
+  const excMiss = () => simulate(() => completeness(e, unit ? { ...e.data, ...unitAutoVals(e) } : e.data));
+  const lvMiss = l => simulate(() => completeness(l, l.data));
+  const fieldsFor = (r, miss, extraKeys = []) => {
+    const keys = new Set([...miss.map(x => LABELKEY[x]).filter(Boolean), ...extraKeys]);
+    let fs = TABLES[r.tbl].fields.filter(f => keys.has(f.k) && f.t !== 'ro' && !f.lab);
+    if (r.tbl === 'levels' && isUnit(get(r.parent)?.data)) fs = fs.filter(f => f.k !== 'top_cm' && f.k !== 'bgscm');
+    return fs;
+  };
+  const strip = h => h.replace(/ for="f_/g, ' data-lfor="f_'); // the same field appears in several groups: no label/id clash
+  const draw = () => {
+    const miss = excMiss(), lv = levelsAll(), drafts = lv.filter(l => l.data._status === 'draft');
+    const eMissF = miss.filter(x => LABELKEY[x]);
+    // the excavation's own blanks (+ depth / result for an STP, always shown so they can be checked)
+    const eFields = fieldsFor(e, eMissF, unit ? [] : ['depthcm', 'positive']);
+    // levels: unfinished ones, plus any with a missing bag
+    const bagMissLv = lv.filter(l => l.data.artifacts && !kids(l.id, 'bags').length);
+    const lvShow = [...new Set([...drafts, ...bagMissLv])];
+    const noTerm = !unit && lv.length && !lv.some(l => l.data.terminal_level) ;
+    const photoNeeds = [];
+    miss.forEach(x => { if (FIX_PHOTO[x]) photoNeeds.push({ r: e, kind: FIX_PHOTO[x], t: x }); const m = x.match(/^Photo of the special find in level (\S+)/); if (m) { const l = lv.find(z => String(z.data.levelno) === m[1] && z.data.special_find); if (l) photoNeeds.push({ r: l, kind: 'Special find', t: x }); } });
+    const wallsNeeded = unit && miss.includes(MSG_WALLS) ? WALL_KINDS.filter(w => !unitPhotoState(e).walls.includes(w)) : [];
+    const handled = new Set([...eMissF, ...photoNeeds.map(p => p.t), ...(wallsNeeded.length ? [MSG_WALLS] : []), 'Mark the terminal (last) level', 'Some levels are still drafts',
+      'Marked positive but no level has artifacts', 'Levels have artifacts but the excavation is not marked positive', 'Feature box ticked but no feature record', 'Dateable material ticked but no sample record', 'Final depth']);
+    const todo = miss.filter(x => !handled.has(x) && !/^Bag record missing for level|^Final depth \(|top doesn't meet level|^Photo of the special find in level/.test(x));
+    const gaps = depthGaps(e);
+    const grp = (r, fs, title, body = '') => `<div class="card fixgrp" data-rid="${r.id}" style="margin-top:8px"><b>${title}</b>${fs.length ? `<div class="grid" style="margin-top:6px">${strip(fs.map(f => fieldHTML(f, draftOf(r)[f.k], draftOf(r))).join(''))}</div>` : ''}${body}</div>`;
+    const photoBtn = (r, kind, label) => `<label class="btn sm">📷 ${esc(label)}<input type="file" accept="image/*" capture="environment" hidden data-fph="${r.id}" data-kind="${esc(kind)}"></label>`;
+    const lvBody = l => {
+      const m = lvMiss(l), out = [];
+      const prev = lv.filter(x => String(x.data.excavation_unit || 'A') === String(l.data.excavation_unit || 'A') && num(x.data.levelno) < num(l.data.levelno)).pop();
+      if (prev && (m.includes('Munsell') || m.includes('Soil texture')) && (prev.data.munsell || prev.data.soil_texture)) out.push(`<button type="button" class="btn sm sec" data-same="${l.id}" data-prev="${prev.id}">Same soil as level ${esc(prev.data.levelno)} (${esc([prev.data.munsell, prev.data.soil_texture].filter(Boolean).join(', '))})</button>`);
+      if (m.includes('Photo of the special find')) out.push(photoBtn(l, 'Special find', 'Photo of the special find'));
+      if (m.includes('Photo of the level (floor or profile)')) out.push(photoBtn(l, 'Level floor', 'Photo of the level floor'));
+      if (m.includes(BAG_MISS) || (l.data.artifacts && !kids(l.id, 'bags').length)) out.push(`<button type="button" class="btn sm" data-bag="${l.id}">🏷 Scan the bag label</button>`);
+      if (m.includes(SOIL_MISS)) out.push(`<button type="button" class="btn sm" data-soil="${l.id}" data-k="soil">🧪 Scan the soil sample label</button>`);
+      if (m.includes(C14_MISS)) out.push(`<button type="button" class="btn sm" data-soil="${l.id}" data-k="carbon">🔥 Scan the carbon sample label</button>`);
+      if (m.includes(FEAT_MISS)) out.push(`<a class="btn sm sec" href="#/new/features/${id}?lv=${l.id}">🕳 Record the feature</a>`);
+      const other = m.filter(x => !LABELKEY[x] && !isAfter(x) && !['Photo of the special find', 'Photo of the level (floor or profile)'].includes(x));
+      return (out.length ? `<div class="btns" style="margin-top:6px">${out.join('')}</div>` : '') + (other.length ? `<div class="help">Also: ${other.map(esc).join('; ')} <a href="#/edit/${l.id}">open the level</a></div>` : '')
+        + (!m.length ? '<div class="check okc" style="margin:6px 0 0">This level is ready ✓</div>' : '');
+    };
+    const decisions = [];
+    if (noTerm) { const deep = lv.slice().sort((a, b) => num(b.data.bgscm) - num(a.data.bgscm))[0]; st.term ||= deep.id;
+      decisions.push(`<div class="f w3"><label>Which was the last (terminal) level?</label><select id="fxterm">${lv.map(l => `<option value="${l.id}" ${l.id === st.term ? 'selected' : ''}>${esc(levelName(l))}</option>`).join('')}</select></div>`); }
+    if (miss.includes('Feature box ticked but no feature record')) decisions.push(`<div class="f w3"><b>“Feature present” is ticked, but there is no feature record.</b><div class="btns"><a class="btn sm" href="#/new/features/${id}">+ Record the feature</a><button type="button" class="btn sm sec" data-untick="feature">There is no feature: untick it</button></div></div>`);
+    if (miss.includes('Dateable material ticked but no sample record')) decisions.push(`<div class="f w3"><b>“Dateable material” is ticked, but there is no sample record.</b><div class="btns"><a class="btn sm" href="#/new/samples/${id}">+ Record the sample</a><button type="button" class="btn sm sec" data-untick="dateablematerial">No sample: untick it</button></div></div>`);
+    const pAll = [...photoNeeds.map(p => photoBtn(p.r, p.kind, p.t.replace(/^Photo (of )?(the )?/i, '').replace(/^./, c => c.toUpperCase()))), ...wallsNeeded.map(w => photoBtn(e, w, w.replace('Wall profile – ', '') + ' wall'))];
+    $('#app').innerHTML = `${crumbs(e)}<div id="fxwrap"><h2>Fill in what’s missing: ${esc(nm)}</h2>
+      ${fromTerm ? '<div class="check bagnext">🏁 <b>Last level saved.</b> Everything still needed to close it out is on this page.</div>' : ''}
+      <div class="help">Only the blanks are shown. Fill them in, then press the button at the bottom: everything is saved at once.</div>
+      ${grp(e, eFields, `${unit ? 'Unit' : 'STP'} details`, unit ? '' : '<div class="help">Final depth and positive/negative are filled in from the levels: check them.</div>')}
+      ${lvShow.map(l => grp(l, fieldsFor(l, lvMiss(l)), `${esc(levelName(l))} ${l.data._status === 'draft' ? '<span class="unfinlabel">UNFINISHED</span>' : ''}`, lvBody(l))).join('')}
+      ${decisions.length ? `<div class="card" style="margin-top:8px"><b>Decisions</b><div class="grid" style="margin-top:6px">${decisions.join('')}</div></div>` : ''}
+      ${pAll.length ? `<div class="card" style="margin-top:8px"><b>Photos still needed</b><div class="btns" style="margin-top:6px">${pAll.join('')}</div></div>` : ''}
+      ${gaps.length ? `<div class="card" style="margin-top:8px"><b>Level depths</b><div class="help">Each level must start where the level above it ended.</div>${gaps.map(depthGapHTML).join('')}</div>` : ''}
+      ${todo.length ? `<div class="card" style="margin-top:8px;border-left:4px solid var(--warn)"><b>Can’t be filled in here</b><ul style="margin:4px 0 0;padding-left:18px">${todo.map(x => `<li>${esc(x)}</li>`).join('')}</ul><div class="btns">${unit ? `<a class="btn sm sec" href="#/closeout/${id}">Open the unit close-out checklist</a>` : ''}<a class="btn sm sec" href="#/rec/${id}">${unit ? 'Unit' : 'STP'} page</a></div></div>` : ''}
+      <div id="fxleft"></div>
+      <div class="formbar"><button class="btn" id="fxsave">Save</button><a class="btn sec" href="#/rec/${id}">Back</a></div></div>`;
+    bindPage(); live_();
+  };
+  // re-read the page into the pending edits and update the button
+  const readAll = () => {
+    document.querySelectorAll('.fixgrp').forEach(g => {
+      const r = get(g.dataset.rid); if (!r) return;
+      const fs = TABLES[r.tbl].fields.filter(f => f.t !== 'ro' && (f.t === 'gps' ? g.querySelector('[data-gps]') : f.t === 'corners' ? g.querySelector('[data-c]') : g.querySelector(`.f[data-k="${f.k}"]`)));
+      const cur = draftOf(r), out = readForm(g, { fields: fs }, cur), patch = st.data[r.id] || (st.data[r.id] = {});
+      fs.forEach(f => { if (f.t === 'gps') ['utme', 'utmn', 'utmzone', 'gps_acc_m', ...GPSK].forEach(k => { if (out[k] !== undefined) patch[k] = out[k]; }); else if (f.t === 'corners') CORNER_KEYS.forEach(k => { patch[k] = out[k]; }); else patch[f.k] = out[f.k]; });
+      fs.forEach(f => { if (f.show) g.querySelector(`.f[data-k="${f.k}"]`)?.classList.toggle('hidden', !f.show(draftOf(r))); });
+    });
+    if ($('#fxterm')) st.term = $('#fxterm').value;
+  };
+  const live_ = () => {
+    readAll();
+    const miss = excMiss(), lvLeft = levelsAll().filter(l => l.data._status === 'draft').map(l => [l, lvMiss(l)]).filter(([, m]) => m.length);
+    const n = miss.filter(x => x !== 'Some levels are still drafts').length + lvLeft.reduce((a, [, m]) => a + m.length, 0);
+    const b = $('#fxsave'); b.textContent = n ? `Save (${n} still left: ${unit ? 'unit' : 'STP'} stays open)` : unit ? `Save ✓ then close out ${nm}` : `Close out ${nm} ✓`; b.classList.toggle('warnbtn', !!n);
+    $('#fxleft').innerHTML = n ? `<div class="check"><b>Still left after saving (${n}):</b><ul style="margin:4px 0 0;padding-left:18px">${[...miss.filter(x => x !== 'Some levels are still drafts'), ...lvLeft.flatMap(([l, m]) => m.map(x => `${levelName(l)}: ${x}`))].map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '<div class="check okc">Everything is filled in ✓</div>';
+  };
+  const bindPage = () => {
+    const app = $('#fxwrap');
+    app.querySelectorAll('.fixgrp').forEach(g => { const r = get(g.dataset.rid), gb = g.querySelector('[data-gps]'); if (!gb || !r) return; const d = draftOf(r);
+      renderGps(gb, d); const after = () => { const p = st.data[r.id] ||= {}; ['utme', 'utmn', 'utmzone', 'gps_acc_m', ...GPSK].forEach(k => { if (d[k] !== undefined) p[k] = d[k]; }); live_(); };
+      gb.querySelector('.gpsbtn').onclick = () => gpsCapture(gb, d, after); gb.querySelector('.waitbtn').onclick = () => waitForFix(gb, d, after); startLiveGps(gb); });
+    app.addEventListener('input', ev => { const box = ev.target.closest('.mun'); if (box) munSyncIn(box, box.closest('.fixgrp')); live_(); });
+    app.addEventListener('change', ev => { const box = ev.target.closest('.mun'); if (box) munSyncIn(box, box.closest('.fixgrp')); live_(); });
+    app.querySelectorAll('[data-fph]').forEach(inp => inp.onchange = async () => { const f = [...inp.files]; if (!f.length) return; readAll(); await addPhotoFiles(get(inp.dataset.fph), f, inp.dataset.kind); draw(); });
+    app.querySelectorAll('[data-same]').forEach(b => b.onclick = () => { readAll(); const p = get(b.dataset.prev).data, patch = st.data[b.dataset.same] ||= {}; patch.munsell = p.munsell || ''; patch.munsell2 = p.munsell2 || ''; patch.soil_texture = p.soil_texture || ''; patch.soil_change = 0; draw(); });
+    app.querySelectorAll('[data-untick]').forEach(b => b.onclick = () => { readAll(); (st.data[id] ||= {})[b.dataset.untick] = 0; draw(); });
+    app.querySelectorAll('[data-bag]').forEach(b => b.onclick = async () => { readAll(); const l = get(b.dataset.bag), d = compute('levels', draftOf(l), { parentRec: e }); const bags = await bagPrompt(l, d); if (!bags) return draw(); for (const x of bags) await createBag(l, x.code, x.contents); (st.data[l.id] ||= {}).bag_qr = bags[0].code; draw(); });
+    app.querySelectorAll('[data-soil]').forEach(b => b.onclick = async () => { readAll(); const l = get(b.dataset.soil), kind = b.dataset.k, got = await soilPrompt(l, draftOf(l), kind); if (!got) return draw(); for (const x of got) await createSoilSample(l, x); (st.data[l.id] ||= {})[kind === 'soil' ? 'soil_qrs' : 'c14_qrs'] = got.map(x => x.code); draw(); });
+    bindDepthFix(() => { readAll(); draw(); });
+    $('#fxsave').onclick = saveAll;
+  };
+  const saveAll = async () => {
+    readAll();
+    // check every group for typing mistakes first
+    for (const g of document.querySelectorAll('.fixgrp')) {
+      const r = get(g.dataset.rid), d = compute(r.tbl, draftOf(r), { site: get(r.site), parentRec: r.parent ? get(r.parent) : null, self: r }), v = validate(r.tbl, d, r);
+      showMsgs(g, v, true);
+      if (Object.keys(v.errs).length) { const bad = g.querySelector('.f.err'); goToField(bad || g); toast('Fix the highlighted field first'); return; }
+    }
+    // levels first (the excavation's checks depend on them)
+    for (const l of levelsAll()) {
+      const patch = st.data[l.id], isTerm = st.term && String(l.data.excavation_unit || 'A') === String(get(st.term)?.data.excavation_unit || 'A');
+      if (!patch && !isTerm && l.data._status !== 'draft') continue;
+      let nd = compute('levels', { ...l.data, ...(patch || {}) }, { parentRec: e });
+      if (isTerm) nd.terminal_level = l.id === st.term ? 1 : 0;
+      let m = completeness(l, nd).filter(x => x !== FEAT_MISS);
+      TABLES.levels.fields.filter(f => f.virtual).forEach(f => delete nd[f.k]);
+      nd._missing = m; nd._status = m.length ? (l.data._status || 'draft') : 'complete';
+      l.data = nd; await save(l);
+    }
+    const ep = st.data[id] || {};
+    let ed = compute('excavations', { ...e.data, ...ep }, { site: get(e.site), self: e });
+    const em = completeness(e, unit ? { ...ed, ...unitAutoVals(e) } : ed), est = statusFor(e, ed, em);
+    TABLES.excavations.fields.filter(f => f.virtual).forEach(f => delete ed[f.k]);
+    ed._missing = em;
+    if (unit) ed._status = e.data._status === 'draft' ? est : (e.data._status || 'open');   // a unit is closed on its own checklist page (with the confirm)
+    else { ed._status = est === 'draft' && e.data._status !== 'draft' ? 'open' : est; if (est === 'complete') { ed.closed_at = now(); ed.closed_by = me(); } }
+    e.data = ed; await save(e);
+    S.fixState = null;
+    if (!em.length) {
+      if (unit) { toast(`Saved ✓ Everything is filled in: now close out ${nm}`); location.hash = '#/closeout/' + id; return; }
+      toast(`✓ ${nm} closed out`); location.hash = '#/closed/' + id; return;
+    }
+    toast(`Saved ✓ ${nm} is still open: ${em.length} thing${em.length > 1 ? 's' : ''} left`);
+    S.fixState = { id, data: {}, term: null }; draw();
+  };
+  draw();
 }
 /* ---- a quarter-unit window: a smaller square dug inside a subunit, below its floor, to reach sterile ---- */
 function viewWindow(id, of) {
@@ -4518,7 +4682,7 @@ function render() {
   const h = location.hash || '#/';
   const [path, qs] = h.slice(1).split('?');
   const seg = path.split('/').filter(Boolean);
-  const tab = { sites: 'field', site: 'field', rec: 'field', closed: 'field', closeout: 'field', window: 'field', edit: 'field', new: 'field', lab: 'lab', catalog: 'lab', storage: 'lab', boxlabel: 'custody', c14: 'lab', scan: 'custody', boxes: 'custody', labels: 'custody', daycheck: 'custody', custody: 'custody', fieldday: 'time', hours: 'time', timesheet: 'time', week: 'time', places: 'time', move: 'custody', data: 'data' }[seg[0]] || (seg.length ? '' : 'home');
+  const tab = { sites: 'field', site: 'field', rec: 'field', closed: 'field', closeout: 'field', fix: 'field', window: 'field', edit: 'field', new: 'field', lab: 'lab', catalog: 'lab', storage: 'lab', boxlabel: 'custody', c14: 'lab', scan: 'custody', boxes: 'custody', labels: 'custody', daycheck: 'custody', custody: 'custody', fieldday: 'time', hours: 'time', timesheet: 'time', week: 'time', places: 'time', move: 'custody', data: 'data' }[seg[0]] || (seg.length ? '' : 'home');
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.t === tab));
   $('#tab_time')?.classList.toggle('hidden', !canLead());
   if (scanStream) { scanStream.getTracks().forEach(t => t.stop()); scanStream = null; document.querySelectorAll('.modal').forEach(m => m.remove()); }
@@ -4531,6 +4695,7 @@ function render() {
     case 'site': return viewSite(seg[1]);
     case 'rec': return viewRec(seg[1]);
     case 'closeout': return viewUnitCloseout(seg[1]);
+    case 'fix': return viewFixAll(seg[1], qs);
     case 'fieldday': return viewFieldDay(seg[1], qs);
     case 'hours': return viewHours(qs);
     case 'timesheet': return viewTimesheet(qs);
