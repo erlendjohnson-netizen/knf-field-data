@@ -1,6 +1,6 @@
 // KNF Field Data: the daily field report as a Word document (.docx).
 // index.ts works out the contents; this file only lays them out.
-import { AlignmentType, BorderStyle, Document, Footer, HeadingLevel, ImageRun, PageNumber, Packer, Paragraph, ShadingType, Table, TableCell, TableRow, TextRun, WidthType } from 'npm:docx@9.16.2';
+import { AlignmentType, ExternalHyperlink, BorderStyle, Document, Footer, HeadingLevel, ImageRun, PageNumber, Packer, Paragraph, ShadingType, Table, TableCell, TableRow, TextRun, WidthType } from 'npm:docx@9.16.2';
 
 export type Img = { bytes: Uint8Array; w: number; h: number; caption: string; type: 'png' | 'jpg' };
 export type SiteSection = {
@@ -11,7 +11,7 @@ export type SiteSection = {
 export type DailyInput = {
   day: string; dayLong: string; test: boolean; made: string;
   header: [string, string][]; glance: [string, string][]; dayNotes: string[];
-  sites: SiteSection[]; bag: string[]; bagMissing: string[][]; open: string[]; photos: Img[];
+  sites: SiteSection[]; bag: string[]; bagMissing: string[][]; open: string[]; photos: Img[]; dups?: string[];
 };
 
 const RED = 'CE181E', DARK = '610B0E', GREY = '5D5555', LIGHT = 'F7F4F2', LINE = 'D8CCC8';
@@ -65,6 +65,7 @@ export async function dailyDocx(D: DailyInput): Promise<Uint8Array> {
   body.push(p([t(D.dayLong, { size: 24, bold: true })], { after: 120 }));
   body.push(kv(D.header), gap());
   body.push(h('Day at a glance', 3), table(D.glance.map(g => g[0]), [D.glance.map(g => g[1])]), gap());
+  if (D.dups?.length) { body.push(h('Duplicate check', 3)); D.dups.forEach((x, i) => body.push(i && !/older/.test(x) ? bullet(x) : p([t(x, { color: /✓/.test(x) ? GREY : i ? GREY : RED, bold: !/✓/.test(x) && !i })]))); }
   if (D.dayNotes.length) { body.push(h('Notes from the field day', 3)); D.dayNotes.forEach(n => body.push(p(n))); }
   for (const S of D.sites) {
     body.push(h(S.name, 2));
@@ -112,4 +113,42 @@ export function imageSize(b: Uint8Array): { w: number; h: number; type: 'png' | 
     i += 2 + len;
   }
   return null;
+}
+
+// ---------- the duplicate check report ----------
+export type DupInput = { day: string; dayLong: string; test: boolean; made: string; appUrl: string;
+  pairs: { kind: 'exc' | 'level'; isNew: boolean; site: string; title: string; why: string; rel: string; rows: string[][]; advice: string; ids: [string, string] }[] };
+export async function dupDocx(D: DupInput): Promise<Uint8Array> {
+  const body: (Paragraph | Table)[] = [];
+  body.push(h('KNF Phase II · Duplicate Check', 1));
+  if (D.test) body.push(p([t('TEST MODE DATA: practice records, not project data', { bold: true, color: RED })]));
+  body.push(p([t(`Run with the daily report for ${D.dayLong}`, { size: 24, bold: true })], { after: 120 }));
+  body.push(p('Looks through every STP, unit and level on the server for the same one entered twice: the same STP or unit number (or name) at a site, two STPs less than 2.5 m apart entered the same day, the same level number twice in an STP or subunit, or two levels with exactly the same depths. Each pair shows who entered each record, on which account and device, and when.'));
+  const nw = D.pairs.filter(x => x.isNew), old = D.pairs.filter(x => !x.isNew);
+  const cnt = (l: typeof D.pairs, r: string) => l.filter(x => x.rel === r).length;
+  body.push(table(['', 'Involving today', 'Earlier, still open'], [
+    ['STPs / units', String(nw.filter(x => x.kind === 'exc').length), String(old.filter(x => x.kind === 'exc').length)],
+    ['Levels', String(nw.filter(x => x.kind === 'level').length), String(old.filter(x => x.kind === 'level').length)],
+    ['Different people', String(cnt(nw, 'Different people')), String(cnt(old, 'Different people'))],
+    ['Same person, different devices', String(cnt(nw, 'Same person, different devices')), String(cnt(old, 'Same person, different devices'))],
+    ['Same person, entered twice', String(cnt(nw, 'Same person, entered twice')), String(cnt(old, 'Same person, entered twice'))]], [2, 1, 1]), gap());
+  const pairOut = (x: typeof D.pairs[0]) => {
+    body.push(h(x.title, 3));
+    body.push(p([t(x.why.charAt(0).toUpperCase() + x.why.slice(1) + '. ', { bold: true }), t(x.rel + '.', { color: x.rel === 'Different people' ? RED : GREY, bold: x.rel === 'Different people' })]));
+    body.push(table(['', 'Record 1', 'Record 2'], x.rows, [1.1, 2, 2]));
+    body.push(p([t(x.advice, { size: 19 })], { before: 60 }));
+    body.push(new Paragraph({ spacing: { after: 160 }, children: [t('Open in the app: ', { size: 18, color: GREY }),
+      new ExternalHyperlink({ link: `${D.appUrl}#/rec/${x.ids[0]}`, children: [t('record 1', { size: 18, color: '0563C1' })] }), t('  ·  ', { size: 18, color: GREY }),
+      new ExternalHyperlink({ link: `${D.appUrl}#/rec/${x.ids[1]}`, children: [t('record 2', { size: 18, color: '0563C1' })] })] }));
+  };
+  body.push(h('Involving records entered or edited today', 2));
+  if (nw.length) nw.forEach(pairOut); else body.push(p('None found ✓'));
+  body.push(h('Earlier, still not sorted out', 2));
+  if (old.length) old.forEach(pairOut); else body.push(p('None ✓'));
+  body.push(p([t('Nothing is changed or merged automatically. To sort out a pair, open both in the app, keep the right one, move anything only the other has (levels, bag labels, photos), and delete the extra record (staff can delete records entered by others). A pair drops off this list once one record is deleted, renumbered or redug. "Device" is recorded from app version 1.71; records entered before that show "not recorded".', { size: 16, color: GREY, italics: true })], { before: 200 }));
+  const doc = new Document({ creator: 'KNF Field Data app', title: `KNF duplicate check ${D.day}`, styles: { default: { document: { run: { font: FONT, size: 21 } } } },
+    sections: [{ properties: { page: { margin: { top: 1000, bottom: 1000, left: 1000, right: 1000 } } },
+      footers: { default: new Footer({ children: [new Paragraph({ alignment: AlignmentType.RIGHT, children: [t(`KNF duplicate check ${D.day}${D.test ? ' (TEST)' : ''} · made ${D.made} · page `, { size: 15, color: GREY }), new TextRun({ children: [PageNumber.CURRENT], size: 15, color: GREY, font: FONT })] })] }) },
+      children: body }] });
+  return new Uint8Array(await Packer.toBuffer(doc));
 }

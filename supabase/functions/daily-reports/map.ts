@@ -103,7 +103,7 @@ export async function siteMapPng(title: string, pts: MapPt[], shapes: MapShape[]
   if (bnd.length > 2) { cv.poly(bnd.map(p => [X(p.e), Y(p.n)]), C.red, 0.05); bnd.forEach((p, i) => { const q = bnd[(i + 1) % bnd.length]; cv.line(X(p.e), Y(p.n), X(q.e), Y(q.n), 3, C.bnd, 9); }); }
   shapes.forEach(s => { const P = s.pts.map(p => [X(p.e), Y(p.n)] as [number, number]); if (s.closed && P.length > 2) cv.poly(P, C.brown, 0.3); for (let i = 0; i + 1 < P.length + (s.closed ? 1 : 0); i++) { const a = P[i], b = P[(i + 1) % P.length]; cv.line(a[0], a[1], b[0], b[1], 3, C.brown); } });
   // symbols
-  const r = 11;
+  const r = 14;
   const sym = (p: MapPt) => {
     const x = X(p.e), y = Y(p.n);
     if (p.today) cv.ring(x, y, r + 7, 3, C.gold);
@@ -121,7 +121,7 @@ export async function siteMapPng(title: string, pts: MapPt[], shapes: MapShape[]
   };
   pts.filter(p => p.kind === 'planned').forEach(sym);
   pts.filter(p => p.kind !== 'planned').forEach(sym);
-  pts.forEach(p => { if (p.label && p.kind !== 'planned' && p.kind !== 'bnd') cv.text(p.label, X(p.e) + r + 5, Y(p.n) - r - 6, C.ink); });
+  pts.forEach(p => { if (p.label && p.kind !== 'planned' && p.kind !== 'bnd') cv.text(p.label, X(p.e) + r + 6, Y(p.n) - r - 16, C.ink, true, 2); });
   // title, north arrow, scale bar
   cv.rect(0, 0, W, 50, C.dark); cv.text(title, 20, 9, [255, 255, 255], false, 2);
   const nx = W - 60, ny = top + 10; cv.poly([[nx, ny], [nx + 16, ny + 46], [nx, ny + 36], [nx - 16, ny + 46]], C.ink, 1); cv.text('N', nx - 6, ny + 50, C.ink);

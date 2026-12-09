@@ -18,7 +18,7 @@
 // delivers to the address the Resend account was made with.
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import { PDFDocument, StandardFonts, rgb } from 'npm:pdf-lib@1.17.1';
-import { dailyDocx, imageSize, type Img, type SiteSection } from './docxreport.ts';
+import { dailyDocx, dupDocx, imageSize, type Img, type SiteSection } from './docxreport.ts';
 import { siteMapPng, toUTM, type MapPt, type MapShape } from './map.ts';
 
 const TZ = 'America/Chicago';
@@ -334,17 +334,28 @@ function soilSeq(levels: Rec[]) {
 function soilsText(levels: Rec[], ends: number[]) {
   const out: string[] = [];
   if (!levels.length) return ['No levels recorded yet.'];
+  const cap = (x: string) => x ? x[0].toUpperCase() + x.slice(1).toLowerCase() : x;
+  const mval = (m: string) => { const x = /\s(\d+(?:\.\d+)?)\/(\d+)/.exec(m || ''); return x ? +x[1] : null; };
   const zones: [string, (l: Rec) => boolean][] = [['0-20 cmbs', l => n0(l.data.top_cm) < 20], ['20-50 cmbs', l => n0(l.data.top_cm) >= 20 && n0(l.data.top_cm) < 50], ['50 cmbs and deeper', l => n0(l.data.top_cm) >= 50]];
   for (const [label, f] of zones) {
-    const z = levels.filter(f).filter(l => soilOf(l)); if (!z.length) continue;
-    const cnt = new Map<string, number>(); z.forEach(l => cnt.set(soilOf(l), (cnt.get(soilOf(l)) || 0) + 1));
-    const top = [...cnt].sort((a, b) => b[1] - a[1]);
-    out.push(`${label}: mostly ${top[0][0]} (${top[0][1]} of ${z.length} levels)${top.length > 1 ? `; also ${top.slice(1, 3).map(([k, n]) => `${k} (${n})`).join(', ')}` : ''}.`);
+    const z = levels.filter(f); if (!z.length) continue;
+    const tex = new Map<string, number>(); z.forEach(l => { const t = (l.data.soil_texture || '').toLowerCase(); if (t) tex.set(t, (tex.get(t) || 0) + 1); });
+    const tt = [...tex].sort((a, b) => b[1] - a[1]), withTex = tt.reduce((a, x) => a + x[1], 0);
+    const texTxt = !tt.length ? 'texture not recorded' : tt[0][1] / withTex > 0.5 ? `mostly ${tt[0][0]} (${tt[0][1]} of ${withTex})${tt.length > 1 ? `, also ${tt.slice(1, 3).map(([k, n]) => `${k} (${n})`).join(', ')}` : ''}` : tt.slice(0, 3).map(([k, n]) => `${k} (${n})`).join(', ');
+    const cols = z.map(l => l.data.munsell).filter(Boolean) as string[];
+    let colTxt = '';
+    if (cols.length) {
+      const hues = new Map<string, number>(); cols.forEach(c => { const h = c.split(/\s/)[0]; hues.set(h, (hues.get(h) || 0) + 1); });
+      const byVal = cols.filter(c => mval(c) != null).sort((a, b) => (mval(a) as number) - (mval(b) as number));
+      const top = [...hues].sort((a, b) => b[1] - a[1])[0];
+      colTxt = `colours ${top[1] === cols.length ? 'all' : 'mainly'} ${top[0]}${byVal.length > 1 && byVal[0] !== byVal[byVal.length - 1] ? `, from ${byVal[0]} (darkest) to ${byVal[byVal.length - 1]} (lightest)` : byVal.length ? `, ${byVal[0]}` : ''}`;
+    }
+    out.push(`${label} (${plural(z.length, 'level')}): ${cap(texTxt)}${colTxt ? '; ' + colTxt : ''}.`);
   }
-  const cols = new Set(levels.map(l => l.data.munsell).filter(Boolean)), tex = new Set(levels.map(l => l.data.soil_texture).filter(Boolean));
+  const cols = new Set(levels.map(l => l.data.munsell).filter(Boolean)), tex = new Set(levels.map(l => (l.data.soil_texture || '').toLowerCase()).filter(Boolean));
   const changes = levels.filter(l => l.data.soil_change).map(l => n0(l.data.top_cm));
   const v: string[] = [`${plural(cols.size, 'Munsell colour')} and ${plural(tex.size, 'texture')} were recorded`];
-  if (changes.length) v.push(`a soil change was noted ${plural(changes.length, 'time')}, at ${rangeTxt(changes)} cmbs${changes.length > 2 ? ` (average ${Math.round(changes.reduce((a, b) => a + b, 0) / changes.length)})` : ''}`);
+  if (changes.length) v.push(`a soil change was noted ${plural(changes.length, 'time')}, at ${rangeTxt(changes)} cmbs (average ${Math.round(changes.reduce((a, b) => a + b, 0) / changes.length)})`);
   if (ends.length) v.push(`excavations ended at ${rangeTxt(ends)} cmbs (average ${Math.round(ends.reduce((a, b) => a + b, 0) / ends.length)})`);
   out.push('Variation: ' + v.join('; ') + '.');
   const mot = levels.filter(l => l.data.munsell2).length; if (mot) out.push(`A second colour (mottles or inclusions) was recorded in ${plural(mot, 'level')}: ${[...new Set(levels.map(l => l.data.munsell2).filter(Boolean))].slice(0, 5).join(', ')}.`);
@@ -434,7 +445,7 @@ async function siteSections(D: Day, sb: any, mode: string) {
   }
   return out;
 }
-async function reportDocx(D: Day, mode: string, sb: any) {
+async function reportDocx(D: Day, mode: string, sb: any, dups: DupPair[] = []) {
   const S = summary(D), get = (id: string | null) => (id && D.byId.get(id)) || null;
   const fd = D.recs.filter(r => r.tbl === 'fielddays' && r.data.date === D.day);
   const crew = [...new Set(fd.flatMap(f => (f.data.crew || []).map((c: any) => c.name)))];
@@ -463,7 +474,9 @@ async function reportDocx(D: Day, mode: string, sb: any) {
     const b = new Uint8Array(await data.arrayBuffer()), sz = imageSize(b); if (sz) photos.push({ bytes: b, ...sz, caption: `${targets.get(ph.parent_id!)} · ${ph.data.kind || 'photo'}${ph.data.caption ? ' · ' + ph.data.caption : ''}` });
   }
   const made = `${longDay(dayOf(new Date().toISOString()))} ${timeOf(new Date().toISOString())}`;
-  const doc = await dailyDocx({ day: D.day, dayLong: longDay(D.day), test: mode === 'test', made, header, glance, dayNotes, sites, bag, bagMissing, open: S.open.filter(o => /^Missing bag/.test(o)), photos });
+  const dn = dups.filter(p => p.isNew), dold = dups.length - dn.length;
+  const dupTxt = [dn.length ? `${plural(dn.length, 'possible duplicate')} involving today's records (details in the attached duplicate check):` : 'No duplicate STPs, units or levels among the records entered or edited today ✓', ...dn.map(dupLine), ...(dold ? [`${plural(dold, 'older possible duplicate')} still not sorted out (listed in the duplicate check).`] : [])];
+  const doc = await dailyDocx({ day: D.day, dayLong: longDay(D.day), test: mode === 'test', made, header, glance, dayNotes, sites, bag, bagMissing, open: S.open.filter(o => /^Missing bag/.test(o)), photos, dups: dupTxt });
   return { doc, S };
 }
 
@@ -499,6 +512,86 @@ async function bagPdf(D: Day, mode: string) {
   return await P.finish();
 }
 
+// ---------- duplicate check ----------
+// The same STP / unit or the same level entered twice, usually on two phones or tablets that had not synced yet.
+// Run with each daily report over the whole project; pairs that involve a record entered or edited that day are "new".
+type DRec = Rec & { updated_by?: string | null; created_uid?: string | null };
+const APP_URL = 'https://erlendjohnson-netizen.github.io/knf-field-data/';
+type DupPair = { kind: 'exc' | 'level'; isNew: boolean; site: string; title: string; why: string; rel: string; rows: string[][]; advice: string; ids: [string, string] };
+async function dupCheck(sb: any, table: string, day: string) {
+  const recs: DRec[] = await page(() => sb.from(table).select(COLS + ',updated_by,created_uid').eq('deleted', false).in('tbl', ['sites', 'excavations', 'levels', 'bags']));
+  const { data: prof } = await sb.from('profiles').select('id,email,name');
+  const acct = new Map<string, string>((prof || []).map((p: any) => [p.id, p.name || p.email || '?']));
+  const byId = new Map(recs.map(r => [r.id, r]));
+  const levels = recs.filter(r => r.tbl === 'levels'), bags = recs.filter(r => r.tbl === 'bags');
+  const lvOf = (id: string) => levels.filter(l => l.parent_id === id), bagsOf = (ids: string[]) => bags.filter(b => b.parent_id && ids.includes(b.parent_id));
+  const norm = (s: any) => String(s ?? '').toLowerCase().replace(/[\s._\-#]+/g, '');
+  const dev = (r: DRec) => r.data?._dev ? `${r.data._dev.name ? r.data._dev.name + ' (' : ''}${r.data._dev.kind} ${r.data._dev.id}${r.data._dev.name ? ')' : ''}` : 'not recorded';
+  const when = (iso: string) => iso ? `${dayOf(iso)} ${timeOf(iso)}` : '-';
+  const rel = (a: DRec, b: DRec) => {
+    if (norm(a.created_by) !== norm(b.created_by)) return 'Different people';
+    const dA = a.data?._dev?.id, dB = b.data?._dev?.id;
+    if ((dA && dB && dA !== dB) || (a.created_uid && b.created_uid && a.created_uid !== b.created_uid)) return 'Same person, different devices';
+    return 'Same person, entered twice';
+  };
+  const whoRows = (a: DRec, b: DRec) => [['Entered by', dash(a.created_by), dash(b.created_by)], ['Account', dash(acct.get(a.created_uid || '') || ''), dash(acct.get(b.created_uid || '') || '')],
+    ['Device', dev(a), dev(b)], ['Entered', when(a.created_at), when(b.created_at)], ['Last edited', `${dash(a.updated_by)}, ${when(a.updated_at)}`, `${dash(b.updated_by)}, ${when(b.updated_at)}`]];
+  const touched = (r: DRec) => dayOf(r.created_at) === day || dayOf(r.updated_at) === day;
+  const status = (r: DRec) => ({ complete: 'closed / finished', open: 'open', draft: 'unfinished' } as any)[r.data?._status] || dash(r.data?._status);
+  const pairs: DupPair[] = [];
+  // ---- STPs and units ----
+  const exc = recs.filter(r => r.tbl === 'excavations' && !r.data.planned && r.data._status !== 'planned');
+  const bySite = new Map<string, DRec[]>(); exc.forEach(e => { const k = e.site_id || '?'; bySite.set(k, [...(bySite.get(k) || []), e]); });
+  for (const [sid, list] of bySite) for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+    const a = list[i], b = list[j], A = a.data, B = b.data, why: string[] = [];
+    if (A.excavation_type && A.excavation_type === B.excavation_type && A.seq != null && String(A.seq) === String(B.seq)) why.push(`same number (${A.excavation_type} ${A.seq})`);
+    else if (norm(A.excavation_name) && norm(A.excavation_name) === norm(B.excavation_name)) why.push(`same name (${A.excavation_name})`);
+    let dist: number | null = null;
+    if ([A.utme, A.utmn, B.utme, B.utmn].every(v => Number.isFinite(Number(v))) && A.utme !== '' && B.utme !== '') dist = Math.hypot(A.utme - B.utme, A.utmn - B.utmn);
+    if (!why.length && A.excavation_type === 'STP' && B.excavation_type === 'STP' && dist != null && dist < 2.5 && Math.abs(Date.parse(a.created_at) - Date.parse(b.created_at)) < 864e5) why.push(`two STPs ${dist.toFixed(1)} m apart, entered the same day`);
+    if (!why.length) continue;
+    const la = lvOf(a.id), lb = lvOf(b.id), ba = bagsOf(la.map(l => l.id)), bb = bagsOf(lb.map(l => l.id));
+    const deep = (l: DRec[]) => l.length ? Math.max(...l.map(x => n0(x.data.bgscm))) : null;
+    const art = (l: DRec[]) => l.reduce((s, x) => s + n0(x.data.field_count), 0);
+    const score = (e: DRec, l: DRec[], bg: DRec[]) => l.length * 2 + bg.length * 3 + (e.data._status === 'complete' ? 1 : 0);
+    const sa = score(a, la, ba), sbb = score(b, lb, bb);
+    const site = byId.get(sid)?.data.sitename || '?';
+    pairs.push({ kind: 'exc', isNew: touched(a) || touched(b), site, title: `${site} · ${A.excavation_name || A.excavation_type + ' ' + A.seq} and ${B.excavation_name || B.excavation_type + ' ' + B.seq}`, why: why.join('; ') + (dist != null && !/apart/.test(why[0]) ? `; ${dist.toFixed(1)} m apart` : ''), rel: rel(a, b),
+      rows: [...whoRows(a, b), ['Status', status(a), status(b)], ['Excavation ID', dash(A.excavationid), dash(B.excavationid)],
+        ['Levels', la.length ? `${la.length}, to ${deep(la)} cmbs` : 'none', lb.length ? `${lb.length}, to ${deep(lb)} cmbs` : 'none'],
+        ['Result', A.not_excavated_reason && !la.length ? 'not dug' : A.positive ? `positive (${art(la)} artifacts)` : 'negative', B.not_excavated_reason && !lb.length ? 'not dug' : B.positive ? `positive (${art(lb)} artifacts)` : 'negative'],
+        ['Bags', ba.map(x => x.data.qr).join(', ') || 'none', bb.map(x => x.data.qr).join(', ') || 'none'], ['Record', a.id.slice(0, 8), b.id.slice(0, 8)]],
+      advice: sa === sbb ? 'Both look equally complete. Compare them in the app, keep one, copy anything that is only on the other, then delete the extra one.'
+        : `${sa > sbb ? 'Record 1' : 'Record 2'} looks more complete. Check the other one for levels, bags or photos it alone has (move or re-enter them), then delete it in the app.`,
+      ids: [a.id, b.id] });
+  }
+  // ---- levels in the same STP / unit ----
+  const byExc = new Map<string, DRec[]>(); levels.forEach(l => { const k = l.parent_id || '?'; byExc.set(k, [...(byExc.get(k) || []), l]); });
+  for (const [eid, list] of byExc) for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+    const a = list[i], b = list[j], A = a.data, B = b.data;
+    if (String(A.excavation_unit || 'A').toUpperCase() !== String(B.excavation_unit || 'A').toUpperCase()) continue;
+    let why = '';
+    if (A.levelno != null && String(A.levelno) === String(B.levelno)) why = `level ${A.levelno} entered twice`;
+    else if (A.top_cm != null && A.bgscm != null && A.top_cm !== '' && Number(A.top_cm) === Number(B.top_cm) && Number(A.bgscm) === Number(B.bgscm)) why = `levels ${A.levelno} and ${B.levelno} have the same depths (${A.top_cm}-${A.bgscm} cmbs)`;
+    if (!why) continue;
+    const e = byId.get(eid), site = byId.get(e?.site_id || '')?.data.sitename || '?', ba = bagsOf([a.id]), bb = bagsOf([b.id]);
+    const unit = isUnit(e?.data), eu = unit ? `subunit ${A.excavation_unit || 'A'} ` : '';
+    const sa = ba.length * 3 + (A._status === 'complete' ? 1 : 0) + (A.munsell ? 1 : 0), sbb = bb.length * 3 + (B._status === 'complete' ? 1 : 0) + (B.munsell ? 1 : 0);
+    pairs.push({ kind: 'level', isNew: touched(a) || touched(b), site, title: `${site} · ${e?.data.excavation_name || '?'} · ${eu}level ${A.levelno}${A.levelno !== B.levelno ? ' / ' + B.levelno : ''}`, why, rel: rel(a, b),
+      rows: [...whoRows(a, b), ['Status', status(a), status(b)], ['Depth', `${dash(A.top_cm)}-${dash(A.bgscm)} cmbs`, `${dash(B.top_cm)}-${dash(B.bgscm)} cmbs`],
+        ['Soil', [A.munsell, A.soil_texture].filter(Boolean).join(', ') || '-', [B.munsell, B.soil_texture].filter(Boolean).join(', ') || '-'],
+        ['Artifacts', A.artifacts ? `yes (${n0(A.field_count)})` : 'no', B.artifacts ? `yes (${n0(B.field_count)})` : 'no'], ['Bags', ba.map(x => x.data.qr).join(', ') || 'none', bb.map(x => x.data.qr).join(', ') || 'none'],
+        ['Last level?', A.terminal_level ? 'yes' : 'no', B.terminal_level ? 'yes' : 'no'], ['Record', a.id.slice(0, 8), b.id.slice(0, 8)]],
+      advice: why.startsWith('levels') ? 'Two level numbers with the same depths: probably one level entered twice under different numbers, or a depth typed wrong. Check the level forms.'
+        : sa === sbb ? 'Compare the two levels, keep one, and delete the extra one in the app.' : `${sa > sbb ? 'Record 1' : 'Record 2'} looks more complete (bags / soil). Check the other for a bag label or notes it alone has, then delete it.`,
+      ids: [a.id, b.id] });
+  }
+  const order = (p: DupPair) => (p.isNew ? 0 : 1) * 10 + (p.rel === 'Different people' ? 0 : p.rel.startsWith('Same person, different') ? 1 : 2);
+  pairs.sort((x, y) => order(x) - order(y) || x.site.localeCompare(y.site) || x.title.localeCompare(y.title, undefined, { numeric: true }));
+  return { pairs, newN: pairs.filter(p => p.isNew).length };
+}
+const dupLine = (p: DupPair) => `${p.title}: ${p.why} (${p.rel.toLowerCase()})`;
+
 // ---------- email ----------
 const b64 = (u: Uint8Array) => { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
 async function sendMail(to: string, subject: string, html: string, files: { name: string; pdf: Uint8Array }[]) {
@@ -514,18 +607,22 @@ async function recipients(sb: any) {
 }
 async function build(sb: any, day: string, mode: string) {
   const D = await loadDay(sb, mode === 'test' ? 'records_test' : 'records', day);
-  const { doc, S } = await reportDocx(D, mode, sb), bag = await bagPdf(D, mode);
+  const DC = await dupCheck(sb, mode === 'test' ? 'records_test' : 'records', day);
+  const { doc, S } = await reportDocx(D, mode, sb, DC.pairs), bag = await bagPdf(D, mode);
+  const made = `${longDay(dayOf(new Date().toISOString()))} ${timeOf(new Date().toISOString())}`;
+  const dup = await dupDocx({ day, dayLong: longDay(day), test: mode === 'test', made, pairs: DC.pairs, appUrl: APP_URL });
   const tag = mode === 'test' ? '_TEST' : '';
-  return { D, S, files: [{ name: `KNF_daily_report_${day}${tag}.docx`, pdf: doc }, { name: `KNF_bag_check_${day}${tag}.pdf`, pdf: bag }] };
+  return { D, S, DC, files: [{ name: `KNF_daily_report_${day}${tag}.docx`, pdf: doc }, { name: `KNF_bag_check_${day}${tag}.pdf`, pdf: bag }, { name: `KNF_duplicate_check_${day}${tag}.docx`, pdf: dup }] };
 }
 async function deliver(sb: any, day: string, mode: string, to: { email: string; name?: string }[]) {
-  const { D, S, files } = await build(sb, day, mode);
+  const { D, S, DC, files } = await build(sb, day, mode);
   const miss = D.checks.reduce((s, c) => s + n0(c.data.missing_n), 0), extra = D.checks.reduce((s, c) => s + n0(c.data.extra_n), 0);
-  const subject = `${mode === 'test' ? '[TEST] ' : ''}KNF daily report ${day}${D.checks.length ? ` · ${miss ? miss + ' bag' + (miss > 1 ? 's' : '') + ' missing' : 'all bags checked'}${D.checks.some(c => c.data.partial) ? ' (check not finished in the app)' : ''}` : ' · no bag check'}`;
+  const subject = `${mode === 'test' ? '[TEST] ' : ''}KNF daily report ${day}${D.checks.length ? ` · ${miss ? miss + ' bag' + (miss > 1 ? 's' : '') + ' missing' : 'all bags checked'}${D.checks.some(c => c.data.partial) ? ' (check not finished in the app)' : ''}` : ' · no bag check'}${DC.newN ? ` · ${plural(DC.newN, 'possible duplicate')}` : ''}`;
   const html = `<p>KNF Phase II field reports for <b>${longDay(day)}</b>${mode === 'test' ? ' (<b>test mode data</b>)' : ''}.</p>
     <p>Sites / areas: ${clean(S.sites.join(', ') || '-')}<br>STPs ${S.counts[0]} · units ${S.counts[1]} · levels ${S.counts[2]} · bags ${S.counts[3]} · special finds ${S.counts[4]} · features ${S.counts[5]}<br>
-    Bag check: ${D.checks.length ? `${miss} missing, ${extra} extra` : '<b>not done</b>'}</p>
-    <p>Attached: the daily field report (Word: one section per site with a map, positive/negative and soils summaries, and space for notes), and the bag check with box contents (PDF).</p>
+    Bag check: ${D.checks.length ? `${miss} missing, ${extra} extra` : '<b>not done</b>'}<br>
+    Duplicate check: ${DC.newN ? `<b>${plural(DC.newN, 'possible duplicate')}</b> involving today's records` : 'nothing new'}${DC.pairs.length - DC.newN ? ` (${DC.pairs.length - DC.newN} older still open)` : ''}</p>
+    <p>Attached: the daily field report (Word: one section per site with a map, positive/negative and soils summaries, and space for notes), the bag check with box contents (PDF), and the duplicate check (Word: STPs, units or levels entered twice, with who entered each and on which device).</p>
     <p style="color:#777;font-size:12px">You get these because "Email me the daily reports" is on for you in the KNF Field Data app (Settings). Switch it off there to stop them.</p>`;
   const sent: string[] = [], failed: string[] = [];
   for (const p of to) { try { await sendMail(p.email, subject, html, files); sent.push(p.email); } catch (e) { failed.push(`${p.email}: ${(e as Error).message}`); } }
