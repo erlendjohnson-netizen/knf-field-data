@@ -420,7 +420,7 @@ async function runSync(manual) {
     S.syncErr = null;
     if (r && !r.skipped && !REG.list.length) await loadRegistry(true);
     if (r && !r.skipped) { await reload(); if (r.pulled) await migrateCodes(); refreshProfile(); if (manual) toast(`Synced: ${r.pushed} up, ${r.pulled} down`); if (r.pulled) render(); }
-  } catch (e) { S.syncErr = e.message; if (manual) toast(e.message); }
+  } catch (e) { S.syncErr = e.message; plog('sync', e.message); if (manual) toast(e.message); }
   S.syncing = false; S.lastSync = await CORE.getMeta('last_sync'); S.session = await CORE.getMeta('session'); updatePill();
   if (location.hash.startsWith('#/data')) render();
 }
@@ -1377,9 +1377,13 @@ function photoCaption(rec, kind) {
   return parts.join(' ') + (kind ? ' – ' + kind : '');
 }
 const urlCache = new Map();
+const photoFail = new Map();
 async function photoURL(p) {
   if (urlCache.has(p.id)) return urlCache.get(p.id);
-  const b = (await CORE.getBlob(p.id))?.blob || await CORE.fetchPhoto(p).catch(() => null);
+  const local = (await CORE.getBlob(p.id))?.blob;
+  // a photo only on the server: try it when online, and don't try again for 2 minutes after a failure
+  const b = local || (navigator.onLine && !(photoFail.get(p.id) > Date.now()) ? await CORE.fetchPhoto(p).catch(() => null) : null);
+  if (!b) { photoFail.set(p.id, Date.now() + 120000); return null; }
   if (!b) return null;
   const u = URL.createObjectURL(b); urlCache.set(p.id, u); return u;
 }
@@ -1409,12 +1413,11 @@ async function bindPhotos(box, rec, onChange) {
   const draw = async () => {
     const ps = photosOf(rec.id).sort((a, b) => a.created_at > b.created_at ? 1 : -1), th = $('.thumbs', box);
     th.innerHTML = ps.length ? '' : '<div class="help">No photos yet</div>';
-    for (const p of ps) {
-      const u = await photoURL(p);
+    for (const p of ps) {   // the strip is drawn at once; each picture fills in when it is ready (photos from other devices may need the internet)
       const el = document.createElement('button'); el.type = 'button'; el.className = 'thumb';
-      el.innerHTML = (u ? `<img src="${u}" alt="">` : '<span class="help">not downloaded</span>') + `<small>${esc(p.data.kind || '')}</small>`;
-      el.onclick = () => photoModal(p, u, draw);
-      th.append(el);
+      el.innerHTML = `<span class="help">loading…</span><small>${esc(p.data.kind || '')}</small>`; th.append(el);
+      let u = null; el.onclick = () => photoModal(p, u, draw);
+      photoURL(p).then(x => { u = x; el.firstElementChild.outerHTML = x ? `<img src="${x}" alt="">` : '<span class="help">not downloaded</span>'; }).catch(() => { el.firstElementChild.outerHTML = '<span class="help">not downloaded</span>'; });
     }
     onChange && onChange();
   };
@@ -2158,7 +2161,8 @@ async function viewSettings() {
       <div class="btns"><button class="btn" id="demo">Load practice data</button><a class="btn sec" href="#/testplan">Test checklist</a>${s.test_only ? '' : '<button class="btn sec" id="tmoff">Leave test mode</button>'}</div>`
       : `<p class="help">Practise or test the app without touching project data. Test mode has its own storage on this device and its own table on the server.</p><div class="btns"><button class="btn sec" id="tmon">Switch to test mode</button></div>`}</div>
     <h3>Reference</h3><div class="btns"><a class="btn sec" href="#/parishes">Parish numbers (ID code key)</a><a class="btn sec" href="#/offline">Offline maps (imagery)</a></div>
-    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.71 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
+    <h3>Problem log</h3><div class="card" id="plogbox"><div class="help">Loading…</div></div>
+    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v${APPV} · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
   if ($('#s_rep')) CORE.myProfile().then(p => {
     const cb = $('#s_rep'); if (!cb || !p) return;
     cb.checked = reportsOn(p); cb.disabled = false; $('#s_rep_h').textContent = `Sent to ${p.email}.`;
@@ -2167,6 +2171,16 @@ async function viewSettings() {
   $('#demo') && ($('#demo').onclick = loadDemo);
   $('#tmoff') && ($('#tmoff').onclick = () => switchMode(false));
   $('#tmon') && ($('#tmon').onclick = () => switchMode(true));
+  (async () => {
+    const box = $('#plogbox'); if (!box) return;
+    const l = ((await CORE.getMeta('problems')) || []).slice().reverse();
+    const fmt = x => `${new Date(x.t).toLocaleString()} · v${x.v} · ${x.online ? 'online' : 'offline'} · ${x.kind}: ${x.msg}${x.at ? ' (' + x.at + ')' : ''}`;
+    box.innerHTML = l.length ? `<div class="help">Errors, failed syncs and moments the app was busy for more than 3 seconds, newest first. If the app freezes, send this list to Erlend.</div>
+      <ul style="margin:6px 0;padding-left:18px;font-size:13px;max-height:260px;overflow:auto">${l.map(x => `<li>${esc(fmt(x))}</li>`).join('')}</ul>
+      <div class="btns"><button type="button" class="btn sm" id="plcopy">Copy the log</button><button type="button" class="btn sm sec" id="plclr">Clear</button></div>` : '<div class="help">No problems recorded on this device ✓</div>';
+    $('#plcopy') && ($('#plcopy').onclick = async () => { const txt = `KNF app problem log · ${me()} · ${S.device ? (S.device.name || S.device.kind) + ' ' + S.device.id : ''}\n` + l.map(fmt).join('\n'); try { await navigator.clipboard.writeText(txt); toast('Copied: paste it into a text or email'); } catch (e) { prompt('Copy this:', txt); } });
+    $('#plclr') && ($('#plclr').onclick = async () => { await CORE.setMeta('problems', []); viewSettings(); });
+  })();
   $('#sf').onsubmit = async e => {
     e.preventDefault();
     for (const k of Object.keys(DEF)) { const el = $('#s_' + k); if (el) s[k] = el.value.trim(); }
@@ -4315,7 +4329,9 @@ const openDays = () => live('fielddays').filter(r => r.data.day_status === 'open
 const todayOpenDay = () => openDays().find(r => r.data.date === today()) || null;
 async function peopleList() {   // everyone with a login (cached on this device for offline use) + anyone on an earlier field day
   let cached = (await CORE.getMeta('people')) || [];
-  if (navigator.onLine) try { const p = await CORE.listProfiles(); cached = p.filter(x => !x.disabled).map(x => ({ name: (x.name || '').trim() || x.email, uid: x.id, role: x.role })); await CORE.setMeta('people', cached); } catch (e) { }
+  // the saved list is used straight away; the server copy is refreshed in the background (never wait on a weak signal)
+  const fresh = navigator.onLine ? CORE.listProfiles().then(async p => { const l = p.filter(x => !x.disabled).map(x => ({ name: (x.name || '').trim() || x.email, uid: x.id, role: x.role })); await CORE.setMeta('people', l); return l; }).catch(() => null) : Promise.resolve(null);
+  if (!cached.length) cached = (await Promise.race([fresh, new Promise(r => setTimeout(() => r(null), 4000))])) || [];
   const names = new Map(cached.map(p => [p.name, p]));
   live('fielddays').forEach(r => (r.data.crew || []).forEach(c => { if (c.name && !names.has(c.name)) names.set(c.name, { name: c.name, uid: c.uid || null }); }));
   if (!names.has(me())) names.set(me(), { name: me(), uid: S.session?.uid || null });
@@ -4777,6 +4793,18 @@ addEventListener('hashchange', async () => {
 $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,select')) return; if (location.hash !== '#/' && location.hash !== '') location.hash = '#/'; });
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
+/* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
+const APPV = '1.72';
+async function plog(kind, msg) {
+  try {
+    const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
+    const l = (await CORE.getMeta('problems')) || []; l.push(e); await CORE.setMeta('problems', l.slice(-60));
+  } catch (x) { }
+}
+addEventListener('error', e => plog('error', `${e.message} (${(e.filename || '').split('/').pop()}:${e.lineno})`));
+addEventListener('unhandledrejection', e => plog('error', e.reason?.message || e.reason));
+// the page is busy for over 3 s at a time (looks frozen): note it, with the screen it happened on
+try { new PerformanceObserver(l => l.getEntries().forEach(x => { if (x.duration > 3000) plog('slow', `Screen busy for ${(x.duration / 1000).toFixed(1)} s`); })).observe({ type: 'longtask', buffered: false }); } catch (e) { }
 (async function init() {
   S.settings = { ...DEF, ...((await CORE.getMeta('settings')) || {}) };
   S.session = await CORE.getMeta('session');
@@ -4788,7 +4816,7 @@ addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.pre
     S.device = { id: Math.random().toString(36).slice(2, 6).toUpperCase(), kind };
     await CORE.setMeta('device', S.device);
   }
-  await reload(); applyTheme(); updatePill(); await loadRegistry(false); await migrateCodes();
+  await reload(); applyTheme(); updatePill(); await Promise.race([loadRegistry(false), new Promise(r => setTimeout(r, 5000))]); await migrateCodes();
   if (TESTMODE) { $('#testbar').classList.remove('hidden'); }
   if (TESTMODE && S.settings.test_only) $('#testbar').textContent = '🧪 TEST MODE (your account, for now): practice data only, not project data';
   render();

@@ -27,6 +27,14 @@ const CORE = (() => {
     });
     return dbps[n];
   }
+  /* every server call has a time limit: on a weak signal (or Wi-Fi / a hotspot with no internet) the phone says it is
+     online but a request can hang for minutes. A call that runs out of time fails like being offline, and the app carries on. */
+  async function tfetch(url, opts = {}, ms = 20000) {
+    const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms);
+    // the timer keeps running while the answer downloads too (a stalled download is aborted as well)
+    try { return await fetch(url, { ...opts, signal: ac.signal }); }
+    catch (e) { clearTimeout(t); if (ac.signal.aborted) throw new Error('No connection (the server did not answer in ' + Math.round(ms / 1000) + ' s)'); throw new Error('No connection'); }
+  }
   const req = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   async function tx(store, mode, fn, name) {
     const d = await db(name);
@@ -59,7 +67,7 @@ const CORE = (() => {
     const c = await getBlob(rec.id); if (c) return c.blob;
     const { url, key } = await cfg(); const tok = await token().catch(() => null);
     if (!url || !tok || !rec.data.path) return null;
-    const r = await fetch(`${url}/storage/v1/object/authenticated/photos/${pathFor(rec.data.path).split('/').map(encodeURIComponent).join('/')}`, { headers: { apikey: key, Authorization: `Bearer ${tok}` } });
+    const r = await tfetch(`${url}/storage/v1/object/authenticated/photos/${pathFor(rec.data.path).split('/').map(encodeURIComponent).join('/')}`, { headers: { apikey: key, Authorization: `Bearer ${tok}` } });
     if (!r.ok) return null;
     const blob = await r.blob(); await putBlob(rec.id, { blob, uploaded: 1 }); return blob;
   }
@@ -73,7 +81,7 @@ const CORE = (() => {
   async function signIn(email, password) {
     const { url, key } = await cfg();
     if (!url || !key) throw new Error('Add the Supabase URL and key in Settings first.');
-    const r = await fetch(`${url}/auth/v1/token?grant_type=password`, {
+    const r = await tfetch(`${url}/auth/v1/token?grant_type=password`, {
       method: 'POST', headers: { apikey: key, 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error_description || j.msg || j.message || 'Sign-in failed');
@@ -86,7 +94,7 @@ const CORE = (() => {
     const { url, key, sess } = await cfg();
     if (!sess) return null;
     if (Date.now() < sess.expires_at - 60000) return sess.access_token;
-    const r = await fetch(`${url}/auth/v1/token?grant_type=refresh_token`, {
+    const r = await tfetch(`${url}/auth/v1/token?grant_type=refresh_token`, {
       method: 'POST', headers: { apikey: key, 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: sess.refresh_token }) });
     if (!r.ok) { if (r.status === 400 || r.status === 401) await setMeta('session', { ...sess, expired: true }); throw new Error('Session expired, sign in again'); }
     const j = await r.json();
@@ -118,8 +126,8 @@ const CORE = (() => {
       const b = await getBlob(k); if (!b || b.uploaded) continue;
       const pr = recsNow.get(k); if (!pr || !pr.data.path || !uploadable(pr)) continue;
       if (pr.deleted) { await putBlob(k, { ...b, uploaded: 1 }); continue; }
-      const res = await fetch(`${url}/storage/v1/object/photos/${pathFor(pr.data.path).split('/').map(encodeURIComponent).join('/')}`, { method: 'POST',
-        headers: { apikey: key, Authorization: `Bearer ${tok}`, 'Content-Type': b.blob.type || 'image/jpeg', 'x-upsert': 'true' }, body: b.blob });
+      const res = await tfetch(`${url}/storage/v1/object/photos/${pathFor(pr.data.path).split('/').map(encodeURIComponent).join('/')}`, { method: 'POST',
+        headers: { apikey: key, Authorization: `Bearer ${tok}`, 'Content-Type': b.blob.type || 'image/jpeg', 'x-upsert': 'true' }, body: b.blob }, 120000);
       if (!res.ok) throw new Error(`Photo upload failed (${res.status}): ${(await res.text()).slice(0, 160)}`);
       await putBlob(k, { ...b, uploaded: 1 }); photos++;
     }
@@ -132,8 +140,8 @@ const CORE = (() => {
       const batch = dirty.slice(i, i + 400);
       const body = batch.map(r => ({ id: r.id, tbl: r.tbl, site_id: r.site || null, parent_id: r.parent || null, data: r.data,
         created_at: r.created_at, updated_at: r.updated_at, created_by: r.created_by || null, updated_by: r.updated_by || null, deleted: !!r.deleted }));
-      const res = await fetch(`${url}/rest/v1/${TBL()}?on_conflict=id`, { method: 'POST',
-        headers: { ...H, Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify(body) });
+      const res = await tfetch(`${url}/rest/v1/${TBL()}?on_conflict=id`, { method: 'POST',
+        headers: { ...H, Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify(body) }, 60000);
       if (!res.ok) throw new Error(`Upload failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
       // clear dirty only if not edited again meanwhile
       const fresh = await allRecs(); const byId = new Map(fresh.map(r => [r.id, r]));
@@ -146,7 +154,7 @@ const CORE = (() => {
     const since = new Date(new Date(cursor).getTime() - 60000).toISOString();
     let pulled = 0, last = cursor;
     for (let page = 0; page < 200; page++) {
-      const res = await fetch(`${url}/rest/v1/${TBL()}?select=*&synced_at=gt.${encodeURIComponent(since)}&order=synced_at.asc,id.asc&offset=${page * 1000}&limit=1000`, { headers: H });
+      const res = await tfetch(`${url}/rest/v1/${TBL()}?select=*&synced_at=gt.${encodeURIComponent(since)}&order=synced_at.asc,id.asc&offset=${page * 1000}&limit=1000`, { headers: H }, 60000);
       if (!res.ok) throw new Error(`Download failed (${res.status})`);
       const rows = await res.json();
       if (!rows.length) break;
@@ -168,10 +176,10 @@ const CORE = (() => {
     return { pushed, pulled, photos };
   }
   /* people: the signed-in person's profile (name, role) and, for the PI, account management */
-  async function rest(path, opts = {}) {
+  async function rest(path, opts = {}, ms = 20000) {
     const { url, key } = await cfg(); const tok = await token();
     if (!tok) throw new Error('Not signed in');
-    const r = await fetch(url + path, { ...opts, headers: { apikey: key, Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json', ...(opts.headers || {}) } });
+    const r = await tfetch(url + path, { ...opts, headers: { apikey: key, Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json', ...(opts.headers || {}) } }, ms);
     const txt = await r.text(); let j = null; try { j = txt ? JSON.parse(txt) : null; } catch (e) { }
     if (!r.ok) throw new Error((j && (j.error || j.message || j.msg)) || `Request failed (${r.status})`);
     return j;
@@ -182,7 +190,7 @@ const CORE = (() => {
   /* first-sign-in password change: the user's own new password, then the "must change" flag is cleared */
   async function changePassword(password) {
     const { url, key } = await cfg(); const tok = await token(); if (!tok) throw new Error('Not signed in');
-    const r = await fetch(`${url}/auth/v1/user`, { method: 'PUT', headers: { apikey: key, Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) });
+    const r = await tfetch(`${url}/auth/v1/user`, { method: 'PUT', headers: { apikey: key, Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.msg || j.message || j.error_description || 'Could not change the password');
     return true;
@@ -195,12 +203,12 @@ const CORE = (() => {
   const newUsersTestOnly = async () => { const j = await rest('/rest/v1/app_config?key=eq.new_users_test_only&select=value'); return !(j && j[0] && j[0].value === false); };
   const setNewUsersTestOnly = on => rest('/rest/v1/app_config?on_conflict=key', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify({ key: 'new_users_test_only', value: !!on }) });
   const setReports = (id, on) => rest(`/rest/v1/profiles?id=eq.${id}`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ email_reports: on }) });
-  const reportsCall = body => rest('/functions/v1/daily-reports', { method: 'POST', body: JSON.stringify({ mode: MODE === 'test' ? 'test' : 'live', ...body }) });
+  const reportsCall = body => rest('/functions/v1/daily-reports', { method: 'POST', body: JSON.stringify({ mode: MODE === 'test' ? 'test' : 'live', ...body }) }, 150000);
   /* private KNF site list (downloaded after sign-in, cached on the device) */
   async function fetchRegistry() {
     const { url, key, sess } = await cfg(); if (!url || !sess || sess.expired) return null;
     const tok = await token();
-    const r = await fetch(`${url}/rest/v1/site_registry?select=payload&id=eq.1`, { headers: { apikey: key, Authorization: `Bearer ${tok}` } });
+    const r = await tfetch(`${url}/rest/v1/site_registry?select=payload&id=eq.1`, { headers: { apikey: key, Authorization: `Bearer ${tok}` } });
     if (!r.ok) return null;
     const j = await r.json(); if (!j[0]) return null;
     await setMeta('registry', j[0].payload); return j[0].payload;
