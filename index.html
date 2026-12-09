@@ -934,10 +934,10 @@ function fieldHTML(f, v, d) {
   if (f.t === 'corners') {
     const cell = k => `<input data-c="${k}" inputmode="decimal" value="${esc(d?.[k] ?? '')}">`;
     return h + `<div class="f${w}${hid}" data-k="${f.k}"><label>${esc(f.l)}</label>
-      <table class="corners"><tr><th></th><th>NW</th><th>NE</th><th>SW</th><th>SE</th></tr>
+      <table class="corners"><tr><th></th>${CORNERS.map(c => `<th>${cornerName(c)}</th>`).join('')}</tr>
         <tr><th>Top</th>${CORNERS.map(c => `<td>${cell('top_' + c)}</td>`).join('')}</tr>
         <tr><th>Bottom</th>${CORNERS.map(c => `<td>${cell('bot_' + c)}</td>`).join('')}</tr></table>
-      <div class="help">Top corners are filled in from the bottom of the level above. Change the thickness to set all bottom corners, or type each one. The averages below are worked out for you.</div><div class="msg"></div></div>`;
+      <div class="help">Top corners (and centre) are filled in from the bottom of the level above. Change the thickness to set all the bottoms, or type each one. The centre is optional: when it is filled in, it counts in the averages with the four corners.</div><div class="msg"></div></div>`;
   }
   if (f.t === 'munsell') {
     const m = parseMunsell(v), opt = (list, cur) => `<option value=""></option>` + list.map(o => `<option ${o === cur ? 'selected' : ''}>${o}</option>`).join('');
@@ -959,7 +959,8 @@ function fieldHTML(f, v, d) {
   else inp = `<input id="${id}" value="${val}" ${f.t === 'int' ? 'inputmode="numeric"' : f.t === 'num' ? 'inputmode="decimal"' : ''} placeholder="${esc(f.ph || '')}" ${f.t === 'munsell' ? 'autocapitalize="characters"' : ''} autocomplete="off">`;
   return h + `<div class="f${w}${hid}" data-k="${f.k}"><label for="${id}">${esc(f.l)}${req}</label>${inp}${help}<div class="msg"></div></div>`;
 }
-const CORNERS = ['nw', 'ne', 'sw', 'se'];
+const CORNERS = ['nw', 'ne', 'sw', 'se', 'c'];   // c = centre of the subunit (optional)
+const cornerName = c => c === 'c' ? 'Centre' : c.toUpperCase();
 const CORNER_KEYS = CORNERS.flatMap(c => ['top_' + c, 'bot_' + c]);
 /* STPs: photos of the wall (profile), special finds and in situ finds only; older 'Soil profile' / 'Profile' photos still count as the wall */
 const STP_WALL = ['Wall profile', 'Soil profile', 'Profile'];
@@ -1066,7 +1067,7 @@ function showMsgs(form, { errs, warns }, quiet) {
 /* ---- extra sanity checks (block obvious mistakes) ---- */
 function sanity(tbl, d, rec, v) {
   const { errs, warns } = v;
-  if (tbl === 'levels') for (const c of CORNERS) { const t = num(d['top_' + c]), b = num(d['bot_' + c]); if (t != null && b != null && b < t) errs._corners = `${c.toUpperCase()}: bottom is above the top`; }
+  if (tbl === 'levels') for (const c of CORNERS) { const t = num(d['top_' + c]), b = num(d['bot_' + c]); if (t != null && b != null && b < t) errs._corners = `${cornerName(c)}: bottom is above the top`; }
   if (tbl === 'excavations' && isUnit(d) && d.unit_ew !== undefined) { const L = unitLayout(d); if (L.err) errs[L.field || 'su_size'] = L.err; }
   if (d.date && /^\d{4}-\d{2}-\d{2}$/.test(d.date) && d.date > today()) errs.date = 'Date is in the future';
   for (const [c, w] of [['cnt', 'wt'], ['cnt', 'weight']]) if (num(d[c]) > 0 && d[w] === 0) errs[w] = 'Weight 0 with a count: leave blank if not weighed';
@@ -1156,7 +1157,7 @@ function depthGaps(exc) {
 // one-tap fix: start the level at the bottom of the level above (each corner too, for test units)
 async function matchLevelTop(prev, cur) {
   const exc = get(cur.parent), d = { ...cur.data };
-  if (exc && isUnit(exc.data)) for (const c of CORNERS) { const b = num(prev.data['bot_' + c]) ?? num(prev.data.bgscm); if (b != null) d['top_' + c] = b; }
+  if (exc && isUnit(exc.data)) for (const c of CORNERS) { const b = num(prev.data['bot_' + c]) ?? (c === 'c' ? null : num(prev.data.bgscm)); if (b != null) d['top_' + c] = b; }
   d.top_cm = num(prev.data.bgscm);
   const d2 = compute('levels', d, { parentRec: exc });
   if (num(d2.bgscm) != null && num(d2.top_cm) != null && num(d2.bgscm) <= num(d2.top_cm)) { toast(`Level ${cur.data.levelno}'s bottom (${d2.bgscm}) would be above its new top: open the level and fix its depths`); return false; }
@@ -1466,7 +1467,7 @@ function defaults(tbl, parentId) {
     d.top_cm = lastSame ? (num(lastSame.data.bgscm) ?? '') : 0;
     const th = +S.settings.level_cm || 10;
     d.excdepth = th; d.bgscm = (num(d.top_cm) ?? 0) + th;
-    if (isUnit(p?.data) && lastSame) for (const c of CORNERS) { const b = num(lastSame.data['bot_' + c]) ?? num(lastSame.data.bgscm); if (b != null) { d['top_' + c] = b; d['bot_' + c] = +(b + th).toFixed(1); } }
+    if (isUnit(p?.data) && lastSame) for (const c of CORNERS) { const b = num(lastSame.data['bot_' + c]) ?? (c === 'c' ? null : num(lastSame.data.bgscm)); if (b != null) { d['top_' + c] = b; d['bot_' + c] = +(b + th).toFixed(1); } }
     d.soil_change = 0;
     if (last) { const src = lastSame || last; d.excavation_method = last.data.excavation_method; d.screen = last.data.screen; d.soil_texture = src.data.soil_texture; d.munsell = src.data.munsell; d.munsell2 = src.data.munsell2; }
     else { const exc = p; d.excavation_method = exc?.data.excavation_type === 'STP' ? 'Shovel' : 'Shovel/Trowel'; d.screen = '1/4 in'; }
@@ -2156,7 +2157,7 @@ async function viewSettings() {
       <div class="btns"><button class="btn" id="demo">Load practice data</button><a class="btn sec" href="#/testplan">Test checklist</a>${s.test_only ? '' : '<button class="btn sec" id="tmoff">Leave test mode</button>'}</div>`
       : `<p class="help">Practise or test the app without touching project data. Test mode has its own storage on this device and its own table on the server.</p><div class="btns"><button class="btn sec" id="tmon">Switch to test mode</button></div>`}</div>
     <h3>Reference</h3><div class="btns"><a class="btn sec" href="#/parishes">Parish numbers (ID code key)</a><a class="btn sec" href="#/offline">Offline maps (imagery)</a></div>
-    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.69 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
+    <h3>About</h3><div class="card help">© ${new Date().getFullYear()} Erlend Johnson. All rights reserved.<br>KNF Field &amp; Lab Data v1.70 · data stored on this device${navigator.storage?.persist ? ' (persistent storage ' + (S.persisted ? 'granted' : 'not granted') + ')' : ''}.</div>`;
   if ($('#s_rep')) CORE.myProfile().then(p => {
     const cb = $('#s_rep'); if (!cb || !p) return;
     cb.checked = reportsOn(p); cb.disabled = false; $('#s_rep_h').textContent = `Sent to ${p.email}.`;
