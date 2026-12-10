@@ -97,7 +97,7 @@ header{gap:8px}
 .dcstats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0}.dcstats div{background:var(--card);border-radius:10px;padding:8px;text-align:center;font-size:13px;border:1px solid var(--line,#ddd)}.dcstats b{display:block;font-size:26px}.dcstats .ok b{color:var(--ok)}.dcstats .bad{border:2px solid var(--bad)}.dcstats .bad b{color:var(--bad)}.dcstats .warn b{color:#b8860b}
 .tgt{border-collapse:collapse;margin:6px 0;font-variant-numeric:tabular-nums}.tgt td,.tgt th{padding:4px 10px;border-bottom:1px solid var(--line);text-align:left}
 .mun{display:flex;gap:6px;align-items:center;flex-wrap:nowrap}.mun select{width:auto;min-width:0;flex:1}.mun select[data-p=hue]{flex:1.4}.mun input{flex:2}.f.locked select,.f.locked input{opacity:.6}
-table.corners{border-collapse:collapse;width:100%}table.corners th{font-size:12px;font-weight:600;padding:2px 3px;text-align:center}table.corners td{padding:2px}table.corners input{width:100%;min-width:0;padding:6px 4px;text-align:center}
+a.row.sdone{opacity:.75;border-left:4px solid var(--ok)}table.corners{border-collapse:collapse;width:100%}table.corners th{font-size:12px;font-weight:600;padding:2px 3px;text-align:center}table.corners td{padding:2px}table.corners input{width:100%;min-width:0;padding:6px 4px;text-align:center}
 .mapbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:6px}.mapbar select{width:auto;flex:1;min-width:140px;min-height:34px}.sitemap.withimg .m-lab{fill:#fff;paint-order:stroke;stroke:#000;stroke-width:.4%}.imgcell{image-rendering:auto}
 .dcgroup ul{margin:4px 0 0;padding-left:18px}ul.card.dcgroup{padding-left:30px}.dcgroup li{margin:3px 0}.dcsite{display:flex;gap:8px;align-items:center;padding:8px 0;font-size:16px}.dcsite input{width:22px;height:22px;min-height:0}
 @media print{.noprint,#tabs,header,.formbar,#draftbar,#testbar{display:none!important}}
@@ -1876,7 +1876,7 @@ function upTarget(seg) {
     case 'rec': return recUp(get(seg[1]));
     case 'edit': return here(seg[1]);
     case 'new': return seg[2] ? here(seg[2]) : null;
-    case 'closeout': case 'closed': case 'window': case 'fix': return here(seg[1]);
+    case 'closeout': case 'closed': case 'window': case 'fix': case 'siteclose': return here(seg[1]);
     case 'catalog': return seg[1] ? here(seg[1]) : null;
     case 'fieldday': case 'timesheet': case 'week': case 'places': return ['#/hours', 'Time'];
     default: return null;
@@ -1890,16 +1890,75 @@ function backHash(rec) {
 }
 
 /* ================= views ================= */
+/* ================= closing out a site: "investigations complete" =================
+   The field director or PI marks a site done. The check lists anything still open first; it can be closed
+   anyway with a reason (kept on the site). Reopening is one tap and is logged. */
+const siteDone = s => s?.data?.inv_status === 'complete';
+function siteCloseIssues(id) {
+  const out = [], ex = kids(id, 'excavations'), name = e => TABLES.excavations.title(e.data);
+  const sub = r => { for (let x = r, i = 0; x && i < 8; i++) { if (x.site === id || x.id === id) return true; x = x.parent ? get(x.parent) : null; } return false; };
+  ex.filter(e => e.data.planned || e.data._status === 'planned').forEach(e => out.push({ t: `${name(e)} is planned but was never dug: record it as dug, “can’t dig”, or delete it`, href: '#/rec/' + e.id }));
+  ex.filter(e => !e.data.planned && e.data._status !== 'planned' && e.data._status !== 'complete').forEach(e => out.push({ t: `${name(e)} is ${e.data._status === 'draft' ? 'UNFINISHED (only on this device)' : 'not closed out'}`, href: e.data._status === 'draft' ? '#/edit/' + e.id : '#/fix/' + e.id }));
+  live('levels').filter(l => l.site === id && l.data._status === 'draft').forEach(l => out.push({ t: `${name(get(l.parent) || { data: {} })} level ${l.data.levelno ?? '?'} is UNFINISHED`, href: '#/edit/' + l.id }));
+  ['features', 'samples', 'surffeatures', 'mappoints'].forEach(t => live(t).filter(r => r.site === id && r.data._status === 'draft').forEach(r => out.push({ t: `${TABLES[t].label} ${TABLES[t].title(r.data)} is UNFINISHED`, href: '#/edit/' + r.id })));
+  const loose = live('bags').filter(b => b.site === id && outstanding(b));
+  if (loose.length) out.push({ t: `${loose.length} bag${loose.length > 1 ? 's are' : ' is'} not in a box yet (${loose.slice(0, 6).map(b => b.data.qr).join(', ')}${loose.length > 6 ? '…' : ''}): do the end-of-day bag check`, href: '#/daycheck' });
+  const dirty = [...S.recs.values()].filter(r => r.dirty && !r.deleted && sub(r)).length;
+  if (dirty) out.push({ t: `${dirty} record${dirty > 1 ? 's' : ''} from this site not uploaded yet: sync when you have signal`, href: '#/data', soft: 1 });
+  return out;
+}
+function viewSiteClose(id) {
+  const s = get(id); if (!s || s.tbl !== 'sites') return notFound();
+  const nm = s.data.sitename; setTitle('Close out ' + nm);
+  if (!canLead()) { $('#app').innerHTML = `${crumbs(s)}<h2>Close out ${esc(nm)}</h2><div class="check">Only the field director or the PI can close out a site.</div>`; return; }
+  const iss = siteCloseIssues(id), hard = iss.filter(x => !x.soft), ex = kids(id, 'excavations').filter(e => !e.data.planned);
+  const stp = ex.filter(e => e.data.excavation_type === 'STP'), un = ex.filter(e => isUnit(e.data)), pos = ex.filter(e => e.data.positive).length;
+  const days = [...new Set(ex.map(e => e.data.date).filter(Boolean))].sort();
+  $('#app').innerHTML = `${crumbs(s)}<h2>Close out ${esc(nm)}: investigations complete</h2>
+    <div class="card kv"><div><span>STPs</span><br>${stp.length}</div><div><span>Units</span><br>${un.length}</div><div><span>Positive</span><br>${pos}</div><div><span>Field days</span><br>${days.length ? `${days.length} (${esc(days[0])}${days.length > 1 ? ' to ' + esc(days[days.length - 1]) : ''})` : '—'}</div>
+      <div><span>Bags</span><br>${live('bags').filter(b => b.site === id).length}</div><div><span>Features</span><br>${live('features').filter(r => r.site === id).length}</div></div>
+    ${iss.length ? `<div class="card" style="margin-top:8px;border:2px solid ${hard.length ? 'var(--bad)' : 'var(--warn)'}"><b style="color:${hard.length ? 'var(--bad)' : 'var(--warn)'}">${hard.length ? `⛔ ${hard.length} thing${hard.length > 1 ? 's' : ''} still open at ${esc(nm)}` : 'Almost there'}</b>
+      <ul style="margin:6px 0 0;padding-left:18px">${iss.map(x => `<li style="margin:3px 0"><a href="${x.href}">${esc(x.t)}</a></li>`).join('')}</ul></div>` : `<div class="check okc">Everything at ${esc(nm)} is closed out, finished and boxed ✓</div>`}
+    <form id="scf" class="card grid" style="margin-top:8px">
+      <div class="f"><label for="sc_date">Investigations completed on</label><input id="sc_date" type="date" value="${esc(days[days.length - 1] || today())}"></div>
+      <div class="f w3"><label for="sc_sum">Summary (optional)</label><textarea id="sc_sum" rows="3" placeholder="e.g. Phase II testing done: 15 STPs, 2 test units. Deposits shallow; artifacts concentrated on the knoll.">${esc(s.data.inv_summary || '')}</textarea></div>
+      ${hard.length ? `<div class="f w3"><label for="sc_why">Why close it with things still open? *</label><textarea id="sc_why" rows="2" placeholder="e.g. TU2 was a duplicate record, to be deleted; planned STP 9 fell in the road"></textarea><div class="help">Kept on the site record with the list above.</div></div>` : ''}
+    </form>
+    <div class="formbar"><button class="btn ${hard.length ? 'warnbtn' : ''}" id="scgo">${hard.length ? 'Close it anyway' : `✓ Mark ${esc(nm)} complete`}</button><a class="btn sec" href="#/site/${id}">Back</a></div>
+    <div class="help">The site is then shown as <b>done</b> in the site list and on its page, and new STPs or units can’t be added unless it is reopened (one tap on the site page).</div>`;
+  $('#scgo').onclick = async () => {
+    const why = $('#sc_why')?.value.trim() || '';
+    if (hard.length && why.length < 6) { toast('Say briefly why it is being closed with things still open'); $('#sc_why').focus(); return; }
+    if (!(await ask(`Mark ${nm} as investigations complete?`, 'Yes, it’s done', 'Not yet'))) return;
+    const log = [...(s.data.inv_log || []), { t: now(), by: me(), what: 'closed' + (hard.length ? ` with ${hard.length} open item(s)` : '') }];
+    s.data = { ...s.data, inv_status: 'complete', inv_closed_on: $('#sc_date').value || today(), inv_closed_by: me(), inv_summary: $('#sc_sum').value.trim(), inv_open_at_close: hard.map(x => x.t), inv_close_reason: why, inv_log: log };
+    await save(s); toast(`✓ ${nm}: investigations complete`); location.hash = '#/site/' + id;
+  };
+}
+async function reopenSite(s) {
+  if (!canLead()) return toast('Only the field director or the PI can reopen a site');
+  if (!(await ask(`Reopen ${s.data.sitename}? It goes back to “in progress” so STPs and units can be added again.`, 'Reopen', 'Cancel'))) return;
+  s.data = { ...s.data, inv_status: 'open', inv_log: [...(s.data.inv_log || []), { t: now(), by: me(), what: 'reopened' }] };
+  await save(s); toast(`${s.data.sitename} reopened`); viewSite(s.id);
+}
+function siteDoneHTML(s) {
+  if (!siteDone(s)) return '';
+  const d = s.data;
+  return `<div class="card" style="margin-top:8px;border-left:6px solid var(--ok);background:rgba(46,125,50,.07)"><b style="font-size:17px;color:var(--ok)">✅ Investigations complete</b>
+    <div>Closed ${esc(d.inv_closed_on || '')} by ${esc(d.inv_closed_by || '?')}</div>${d.inv_summary ? `<div style="margin-top:4px">${esc(d.inv_summary)}</div>` : ''}
+    ${(d.inv_open_at_close || []).length ? `<div class="help" style="margin-top:4px">Closed with open items: ${esc(d.inv_open_at_close.join('; '))}. Reason: ${esc(d.inv_close_reason || '—')}</div>` : ''}
+    ${canLead() ? '<div class="btns"><button class="btn sm sec" id="sreopen">Reopen the site</button></div>' : ''}</div>`;
+}
 function viewSites() {
   setTitle('Field · Sites & work areas');
   const q = (S.q || '').toLowerCase();
-  const sites = live('sites').filter(s => !q || JSON.stringify(s.data).toLowerCase().includes(q)).sort((a, b) => (a.data.district || '').localeCompare(b.data.district || '') || a.data.sitename.localeCompare(b.data.sitename, undefined, { numeric: true }));
+  const sites = live('sites').filter(s => !q || JSON.stringify(s.data).toLowerCase().includes(q)).sort((a, b) => (a.data.district || '').localeCompare(b.data.district || '') || (siteDone(a) - siteDone(b)) || a.data.sitename.localeCompare(b.data.sitename, undefined, { numeric: true }));
   const byD = {}; sites.forEach(s => (byD[s.data.district || 'Other'] ||= []).push(s));
   $('#app').innerHTML = `<div class="btns"><input class="search" id="q" placeholder="Search sites &amp; areas" value="${esc(S.q || '')}" style="flex:1;min-width:180px;margin:0"><a class="btn" href="#/new/sites/">+ Recorded site</a><a class="btn sec" href="#/new/sites/?temp">+ New site</a><a class="btn sec" href="#/new/sites/?survey">+ Survey area</a></div>
     ${!sites.length ? `<div class="empty">No sites yet. ${live('sites').length ? '' : '<button class="btn sm sec" id="seed">Load the Phase II candidate sites</button>'}</div>` : ''}
     ${Object.entries(byD).map(([dn, ss]) => `<h3>${esc(dn)} <span class="badge">${ss.length}</span></h3><div class="list">${ss.map(s => {
       const ex = kids(s.id, 'excavations'); const pos = ex.filter(e => e.data.positive).length;
-      return rowHTML(s, `<small>${ex.length ? `${ex.length} excavations · ${pos} positive` : 'Not started'}${s.data.site_code ? ' · code ' + esc(s.data.site_code) : ''}</small>`);
+      const h = rowHTML(s, `<small>${siteDone(s) ? `<b style="color:var(--ok)">✅ Done${s.data.inv_closed_on ? ' ' + esc(s.data.inv_closed_on) : ''}</b> · ` : ''}${ex.length ? `${ex.length} excavations · ${pos} positive` : 'Not started'}${s.data.site_code ? ' · code ' + esc(s.data.site_code) : ''}</small>`); return siteDone(s) ? h.replace('class="row', 'class="row sdone') : h;
     }).join('')}</div>`).join('')}`;
   $('#q').oninput = e => { S.q = e.target.value; const pos = e.target.selectionStart; viewSites(); const i = $('#q'); i.focus(); i.setSelectionRange(pos, pos); };
   $('#seed') && ($('#seed').onclick = async () => { const n = await seedPhase2(); toast(n ? `Loaded ${n} sites` : 'Sign in first so the app can download the KNF site list'); render(); });
@@ -1922,15 +1981,18 @@ function viewSite(id) {
   const ex = kids(id, 'excavations').sort((a, b) => (TYPE_CODE[a.data.excavation_type] || '9').localeCompare(TYPE_CODE[b.data.excavation_type] || '9') || (a.data.seq - b.data.seq));
   const feats = live('features').filter(r => r.site === id), samps = live('samples').filter(r => r.site === id), bags = live('bags').filter(r => r.site === id);
   const pos = ex.filter(e => e.data.positive).length;
-  $('#app').innerHTML = `${crumbs(s)}<h2>${esc(s.data.sitename)}</h2>
+  setTimeout(() => { const r = $('#sreopen'); if (r) r.onclick = () => reopenSite(s); }, 0);
+  const done = siteDone(s);
+  $('#app').innerHTML = `${crumbs(s)}<h2>${esc(s.data.sitename)} ${done ? '<span class="badge" style="background:var(--ok);color:#fff">✅ done</span>' : ''}</h2>
+    ${siteDoneHTML(s)}
     <div class="card kv"><div><span>Kind</span><br>${esc(s.data.record_kind || '—')}</div><div><span>District</span><br>${esc(s.data.district || '—')}</div><div><span>ID code</span><br>${esc(s.data.site_code || '—')}</div><div><span>Parish · quad</span><br>${esc(s.data.parish || '—')} · ${esc(s.data.usgsquad || '—')}</div>
       ${s.data.utme != null ? `<div><span>Location</span><br>${s.data.utme} E, ${s.data.utmn} N${s.data.gps_acc_m != null ? ' ±' + s.data.gps_acc_m + ' m' : ''}</div>` : ''}
       <div><span>Excavations</span><br>${ex.length} (${pos} positive)</div><div><span>Bags · features · samples</span><br>${bags.length} · ${feats.length} · ${samps.length}</div></div>
     ${s.data.found_by_exc ? `<div class="card" style="margin-top:8px"><b>Found by</b> <a href="#/rec/${s.data.found_by_exc}">${esc(s.data.found_by || 'survey STP')}</a>${s.data.found_count ? ` · ${s.data.found_count} artifacts` : ''}
       <h3 style="margin-top:10px">Delineation from that STP</h3>${targetsHTML(get(s.data.found_by_exc)?.data || s.data)}</div>` : ''}
     ${isSurvey(s) ? surveyCardHTML(s) : ''}
-    <div class="btns"><a class="btn" href="#/new/excavations/${id}?STP">+ ${s.data.found_by_exc ? 'Delineation ' : isSurvey(s) ? 'Extra ' : ''}STP</a><a class="btn sec" href="#/new/excavations/${id}?TP">+ Test unit</a>
-      <a class="btn sec" href="#/edit/${id}">Edit ${s.data.record_kind === 'Survey area' ? 'area' : 'site'}</a><a class="btn sec" href="#/catalog/${id}">Catalog</a></div>
+    <div class="btns">${done ? '' : `<a class="btn" href="#/new/excavations/${id}?STP">+ ${s.data.found_by_exc ? 'Delineation ' : isSurvey(s) ? 'Extra ' : ''}STP</a><a class="btn sec" href="#/new/excavations/${id}?TP">+ Test unit</a>`}
+      <a class="btn sec" href="#/edit/${id}">Edit ${s.data.record_kind === 'Survey area' ? 'area' : 'site'}</a><a class="btn sec" href="#/catalog/${id}">Catalog</a>${!done && canLead() && kids(id, 'excavations').some(e => !e.data.planned) ? `<a class="btn sec" href="#/siteclose/${id}">🏁 Close out ${s.data.record_kind === 'Survey area' ? 'area' : 'site'}…</a>` : ''}</div>
     <h3>${isSurvey(s) ? 'STPs by transect' : 'Excavations'}</h3>${isSurvey(s) && ex.some(e => e.data.transect)
       ? Object.entries(ex.reduce((g, e) => ((g[e.data.transect || '—'] ||= []).push(e), g), {})).sort((a, b) => (+a[0] || 1e9) - (+b[0] || 1e9)).map(([t, l]) => { const dn = l.filter(e => !e.data.planned).length; return `<details class="tr"${dn < l.length && dn ? ' open' : ''}><summary><b>Transect ${esc(t)}</b> · ${dn}/${l.length} done${l.some(e => e.data.positive) ? ` · <span class="badge pos">${l.filter(e => e.data.positive).length} +</span>` : ''}</summary><div class="list">${l.sort((a, b) => a.data.seq - b.data.seq).map(excRow).join('')}</div></details>`; }).join('')
       : `<div class="list">${ex.map(excRow).join('') || '<div class="empty">None yet</div>'}</div>`}
@@ -4701,7 +4763,7 @@ function render() {
   const h = location.hash || '#/';
   const [path, qs] = h.slice(1).split('?');
   const seg = path.split('/').filter(Boolean);
-  const tab = { sites: 'field', site: 'field', rec: 'field', closed: 'field', closeout: 'field', fix: 'field', window: 'field', edit: 'field', new: 'field', lab: 'lab', catalog: 'lab', storage: 'lab', boxlabel: 'custody', c14: 'lab', scan: 'custody', boxes: 'custody', labels: 'custody', daycheck: 'custody', custody: 'custody', fieldday: 'time', hours: 'time', timesheet: 'time', week: 'time', places: 'time', move: 'custody', data: 'data' }[seg[0]] || (seg.length ? '' : 'home');
+  const tab = { sites: 'field', site: 'field', rec: 'field', closed: 'field', closeout: 'field', fix: 'field', siteclose: 'field', window: 'field', edit: 'field', new: 'field', lab: 'lab', catalog: 'lab', storage: 'lab', boxlabel: 'custody', c14: 'lab', scan: 'custody', boxes: 'custody', labels: 'custody', daycheck: 'custody', custody: 'custody', fieldday: 'time', hours: 'time', timesheet: 'time', week: 'time', places: 'time', move: 'custody', data: 'data' }[seg[0]] || (seg.length ? '' : 'home');
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.t === tab));
   $('#tab_time')?.classList.toggle('hidden', !canLead());
   if (scanStream) { scanStream.getTracks().forEach(t => t.stop()); scanStream = null; document.querySelectorAll('.modal').forEach(m => m.remove()); }
@@ -4712,6 +4774,7 @@ function render() {
   switch (seg[0]) {
     case 'sites': return viewSites();
     case 'site': return viewSite(seg[1]);
+    case 'siteclose': return viewSiteClose(seg[1]);
     case 'rec': return viewRec(seg[1]);
     case 'closeout': return viewUnitCloseout(seg[1]);
     case 'fix': return viewFixAll(seg[1], qs);
@@ -4729,6 +4792,7 @@ function render() {
     case 'new': {
       const t = seg[1], parent = seg[2] || null;
       if (!TABLES[t]) return notFound();
+      if (t === 'excavations' && siteDone(get(parent))) { const st = get(parent); $('#app').innerHTML = `${crumbs(st)}<h2>${esc(st.data.sitename)} is closed</h2><div class="check">Investigations at ${esc(st.data.sitename)} were marked complete on ${esc(st.data.inv_closed_on || '?')}. To add an STP or unit, reopen the site first.</div><div class="btns">${canLead() ? '<button class="btn" id="sreopen">Reopen the site</button>' : ''}<a class="btn sec" href="#/site/${st.id}">Back to the site</a></div>`; const r = $('#sreopen'); if (r) r.onclick = () => reopenSite(st); return; }
       if (TABLES[t].single) { const ex = kids(parent, t)[0]; if (ex) return formView(ex, false); }
       if (t === 'levels') {
         const open = kids(parent, 'levels').filter(l => l.data._status === 'draft');
@@ -4794,7 +4858,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.72';
+const APPV = '1.73';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
