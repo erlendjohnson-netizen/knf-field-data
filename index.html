@@ -3975,7 +3975,9 @@ async function viewScan(code) {
     const bags = boxContents(code);
     $('#app').innerHTML = `<h2>${esc(TABLES.boxes.title(box.data))} <span class="code">${esc(code)}</span></h2>
       <div class="card kv"><div><span>Storage location</span><br>${esc(st.location || box.data.location || '—')}</div><div><span>Held by</span><br>${esc(st.holder || '—')}</div><div><span>Bags in box</span><br><b>${bags.length}</b></div></div>
-      ${actions([['add', 'Add bags (scan)', ''], ['label', '⎙ Print box label'], ['give', 'Move / hand over box'], ['edit', 'Edit box'], ['print', 'Print contents list']])}
+      ${box.data.emptied_into && !bags.length ? `<div class="check">This box was emptied into <a href="#/scan/${esc(box.data.emptied_into)}">${esc(box.data.emptied_into)}</a> on ${esc(box.data.emptied_on || '')}.</div>` : ''}
+      ${lastMoveHTML(code)}
+      ${actions([['add', 'Add bags (scan)', ''], ...(bags.length ? [['moveall', '📦 Move everything to another box']] : []), ['mergein', '📦 Empty other boxes into this one'], ['label', '⎙ Print box label'], ['give', 'Move / hand over box'], ['edit', 'Edit box'], ['print', 'Print contents list']])}
       <h3>Contents</h3><div class="list">${bags.map(b => { const l = get(b.parent), e = l && get(l.parent); return `<a class="row" href="#/scan/${b.data.qr}"><div class="t"><b class="code">${esc(b.data.qr)}</b><small>${esc(get(b.site)?.data.sitename || '')} · ${esc(e ? TABLES.excavations.title(e.data) : '')} · EU ${esc(l?.data.excavation_unit || '')} Lvl ${esc(l?.data.levelno ?? '')} · bag ${esc(b.data.bag_no)}</small></div><span aria-hidden="true">›</span></a>`; }).join('') || '<div class="empty">Empty</div>'}</div>
       ${histHTML}`;
   } else {
@@ -4008,8 +4010,11 @@ async function viewScan(code) {
     return;
   }
   const item = bag ? 'bag' : 'box';
+  $('#undomv') && ($('#undomv').onclick = async () => { if (await undoConsolidate(S.lastMove.batch)) viewScan(code); });
   $('#app').querySelectorAll('[data-act]').forEach(b => b.onclick = async () => {
     const a = b.dataset.act;
+    if (a === 'moveall') { const to = await pickDestBox(code); if (to && await consolidateBoxes([code], to)) location.hash = '#/scan/' + to; return; }
+    if (a === 'mergein') { const f = await pickBoxes(`Empty boxes into ${TABLES.boxes.title(box.data)}`, code); if (f && await consolidateBoxes(f, code)) viewScan(code); return; }
     if (a === 'lab') { const lv = get(bag.parent), ex = lv && get(lv.parent); S.lab = { site: bag.site, exc: ex?.id, lev: lv?.id }; location.hash = '#/lab'; return; }
     if (a === 'edit') { location.hash = '#/edit/' + (bag || box).id; return; }
     if (a === 'print') { window.print(); return; }
@@ -4214,6 +4219,66 @@ async function newStorageBox() {
   await save(r); await custodyEvent(r.data.qr, 'box', 'Transferred', { location: r.data.location || 'Lab', notes: 'Final storage box made' });
   return r;
 }
+/* ---- consolidating boxes: move everything in one (or several) boxes into another in one step, without scanning each bag.
+   Each bag gets a "Placed in box" custody event noting it moved with its box; the emptied box is marked empty.
+   All the events of one move share a batch id, so the move can be undone in one tap. ---- */
+function pickBoxes(title, exclude, multi = true) {
+  return new Promise(resolve => {
+    const list = live('boxes').filter(b => b.data.qr !== exclude && boxContents(b.data.qr).length).sort((a, b) => String(a.data.box_no).localeCompare(String(b.data.box_no), undefined, { numeric: true }));
+    const m = document.createElement('div'); m.className = 'modal';
+    m.innerHTML = `<div class="card" style="max-width:520px"><b class="t">${esc(title)}</b>
+      <div class="help" style="margin:4px 0 8px">Tick the box${multi ? 'es' : ''} to empty. Every bag the app has in ${multi ? 'them' : 'it'} moves together: no scanning.</div>
+      <div style="max-height:50vh;overflow:auto">${list.map(b => { const sm = boxSummary(b.data.qr); return `<label style="display:flex;gap:8px;align-items:flex-start;padding:6px 0;border-top:1px solid var(--line)"><input type="${multi ? 'checkbox' : 'radio'}" name="pb" value="${esc(b.data.qr)}" style="width:22px;height:22px;min-height:0;margin-top:2px"><span><b>${esc(TABLES.boxes.title(b.data))}</b> <span class="code">${esc(b.data.qr)}</span><br><span class="help">${sm.bags.length} bag${sm.bags.length > 1 ? 's' : ''} · ${esc(sm.sites.join(', '))}${b.data.box_kind ? ' · ' + esc(b.data.box_kind) : ''}</span></span></label>`; }).join('') || '<div class="empty">No other box has bags in it.</div>'}</div>
+      <div class="btns" style="justify-content:space-between"><button class="btn sm sec" id="pbscan">▣ Scan a box label instead</button><span><button class="btn sec" id="pbx">Cancel</button> <button class="btn" id="pbok">Next</button></span></div></div>`;
+    document.body.append(m);
+    const done = v => { m.remove(); resolve(v); };
+    $('#pbx', m).onclick = () => done(null);
+    $('#pbok', m).onclick = () => { const v = [...m.querySelectorAll('input[name=pb]:checked')].map(i => i.value); if (!v.length) return toast('Tick at least one box'); done(v); };
+    $('#pbscan', m).onclick = async () => { m.style.display = 'none'; const c = await openScanner('Scan the label of the box to empty'); m.style.display = ''; if (!c) return; if (!c.startsWith('X-')) return toast('That is a bag label. Scan a box label (X-…)'); if (c === exclude) return toast('That is the box they are going into'); if (!boxContents(c).length) return toast(`The app has no bags in ${c}`); done([c]); };
+  });
+}
+function pickDestBox(exclude) {   // where a whole box goes: an existing box, a new storage box, or a scanned label
+  return new Promise(resolve => {
+    const list = live('boxes').filter(b => b.data.qr !== exclude && !b.data.emptied_into).sort((a, b) => (/final storage/i.test(b.data.box_kind || '') - /final storage/i.test(a.data.box_kind || '')) || String(a.data.box_no).localeCompare(String(b.data.box_no), undefined, { numeric: true }));
+    const m = document.createElement('div'); m.className = 'modal';
+    m.innerHTML = `<div class="card" style="max-width:520px"><b class="t">Move everything into which box?</b>
+      <div class="btns" style="margin:6px 0"><button class="btn sm" id="pdnew">+ New storage box</button><button class="btn sm sec" id="pdscan">▣ Scan its label</button></div>
+      <div style="max-height:50vh;overflow:auto">${list.map(b => `<button type="button" class="row" style="width:100%;text-align:left" data-to="${esc(b.data.qr)}"><div class="t"><b>${esc(TABLES.boxes.title(b.data))}</b><small>${esc(b.data.qr)} · ${boxContents(b.data.qr).length} bags${b.data.box_kind ? ' · ' + esc(b.data.box_kind) : ''}${b.data.location ? ' · ' + esc(b.data.location) : ''}</small></div></button>`).join('')}</div>
+      <div class="btns" style="justify-content:flex-end"><button class="btn sec" id="pdx">Cancel</button></div></div>`;
+    document.body.append(m);
+    const done = v => { m.remove(); resolve(v); };
+    $('#pdx', m).onclick = () => done(null);
+    m.querySelectorAll('[data-to]').forEach(b => b.onclick = () => done(b.dataset.to));
+    $('#pdnew', m).onclick = async () => { const r = await newStorageBox(); toast(`${r.data.box_no} made (${r.data.qr})`); done(r.data.qr); };
+    $('#pdscan', m).onclick = async () => { m.style.display = 'none'; const c = await openScanner('Scan the label of the box they go into'); m.style.display = ''; if (!c) return; if (!c.startsWith('X-')) return toast('That is a bag label'); if (c === exclude) return toast('That is the same box'); if (!live('boxes').some(b => b.data.qr === c)) return toast('Register that box first (scan it from the Scan page)'); done(c); };
+  });
+}
+async function consolidateBoxes(fromCodes, toCode) {
+  const to = live('boxes').find(b => b.data.qr === toCode); if (!to) return toast('Box not found');
+  const moves = fromCodes.map(c => ({ c, box: live('boxes').find(b => b.data.qr === c), bags: boxContents(c) })).filter(x => x.bags.length);
+  const n = moves.reduce((a, x) => a + x.bags.length, 0); if (!n) return toast('Nothing to move');
+  const nm = b => b ? TABLES.boxes.title(b.data) : '?';
+  if (!(await ask(`Move ${n} bag${n > 1 ? 's' : ''} into ${nm(to)}?\n\n${moves.map(x => `• ${nm(x.box)} (${x.c}): ${x.bags.length} bag${x.bags.length > 1 ? 's' : ''}`).join('\n')}\n\nEach bag is recorded as moved with its box (not scanned one by one), and the emptied box${moves.length > 1 ? 'es are' : ' is'} marked empty. You can undo this.`, `Move ${n} bag${n > 1 ? 's' : ''}`, 'Cancel'))) return false;
+  const batch = 'mv-' + Math.random().toString(36).slice(2, 10), loc = to.data.location ? `Box ${to.data.box_no} · ${to.data.location}` : `Box ${to.data.box_no}`;
+  for (const x of moves) {
+    for (const b of x.bags) await custodyEvent(b.data.qr, 'bag', 'Placed in box', { from_person: itemState(b.data.qr).holder, box_qr: toCode, location: loc, batch,
+      notes: `Moved with the whole of box ${x.box?.data.box_no || x.c} (${x.c}) into ${to.data.box_no} (${toCode}); not scanned one by one` });
+    if (x.box) { x.box.data = { ...x.box.data, emptied_into: toCode, emptied_on: today(), emptied_batch: batch }; await save(x.box); }
+    await custodyEvent(x.c, 'box', 'Transferred', { location: `Empty: contents moved to box ${to.data.box_no}`, batch, notes: `${x.bags.length} bag(s) moved into ${toCode}` });
+  }
+  S.lastMove = { batch, to: toCode, n, from: moves.map(x => x.c) };
+  toast(`✓ ${n} bag${n > 1 ? 's' : ''} moved into ${to.data.box_no}`);
+  return true;
+}
+async function undoConsolidate(batch) {
+  const ev = live('custody').filter(e => e.data.batch === batch); if (!ev.length) return toast('Nothing to undo');
+  if (!(await ask(`Undo this move? The ${ev.filter(e => e.data.item_kind === 'bag').length} bags go back to the box they were in before.`, 'Undo the move', 'Keep it'))) return false;
+  for (const e of ev) await softDelete(e);
+  for (const b of live('boxes').filter(b => b.data.emptied_batch === batch)) { const d = { ...b.data }; delete d.emptied_into; delete d.emptied_on; delete d.emptied_batch; b.data = d; await save(b); }
+  S.lastMove = null; toast('Move undone'); return true;
+}
+const lastMoveHTML = code => S.lastMove && S.lastMove.to === code && live('custody').some(e => e.data.batch === S.lastMove.batch)
+  ? `<div class="check okc">✓ ${S.lastMove.n} bag${S.lastMove.n > 1 ? 's' : ''} moved in from ${esc(S.lastMove.from.join(', '))}. <button class="btn sm sec" id="undomv">Undo the move</button></div>` : '';
 function viewStorage() {
   setTitle('Final storage / reboxing');
   const code = S.stBox, box = code && live('boxes').find(b => b.data.qr === code);
@@ -4225,7 +4290,8 @@ function viewStorage() {
         <div class="grid" style="margin-top:6px"><div class="f w2"><label>Storage location</label><input id="stloc" value="${esc(box.data.location || '')}" placeholder="e.g. LPAL curation room, shelf 4B"></div>
           <div class="f w3"><label>Contents (for the label)</label><input id="stdesc" value="${esc(box.data.contents_desc || '')}" placeholder="e.g. 16NA669 TU1–TU3, debitage and FCR"></div></div>
         <div class="kv" style="margin-top:6px"><div><span>Bags in box</span><br><b>${sm.bags.length}</b></div><div><span>Sites</span><br>${esc(sm.sites.join(', ') || '—')}</div></div>
-        <div class="btns"><button class="btn big" id="stscan">📷 Scan bags into this box</button><a class="btn sec" href="#/boxlabel/${esc(code)}">⎙ Print box label</a><a class="btn sec" href="#/scan/${esc(code)}">Box page</a><button class="btn sec" id="stdone">Done with this box</button></div>
+        ${lastMoveHTML(code)}
+        <div class="btns"><button class="btn big" id="stscan">📷 Scan bags into this box</button><button class="btn big sec" id="stmerge">📦 Empty whole boxes into this box</button><a class="btn sec" href="#/boxlabel/${esc(code)}">⎙ Print box label</a><a class="btn sec" href="#/scan/${esc(code)}">Box page</a><button class="btn sec" id="stdone">Done with this box</button></div>
         <h3>Contents</h3><div class="help">${sm.lines.map(esc).join('<br>') || 'Empty so far'}</div></div>`
       : `<div class="btns" style="margin-top:8px"><button class="btn big" id="stnew">+ New storage box (makes its QR)</button><button class="btn sec" id="stold">▣ Scan an existing box label</button></div>`}
     <h3>Storage boxes</h3><div class="list">${recent.map(b => `<a class="row" href="javascript:void 0" data-box="${esc(b.data.qr)}"><div class="t"><b>${esc(TABLES.boxes.title(b.data))}</b><small>${esc(b.data.qr)} · ${esc(b.data.location || 'no location')} · ${boxContents(b.data.qr).length} bags</small></div><span aria-hidden="true">›</span></a>`).join('') || '<div class="empty">None yet</div>'}</div>`;
@@ -4243,6 +4309,8 @@ function viewStorage() {
   $('#stloc').onchange = () => keep('location', $('#stloc').value.trim());
   $('#stdesc').onchange = () => keep('contents_desc', $('#stdesc').value.trim());
   $('#stdone').onclick = () => { S.stBox = null; viewStorage(); };
+  $('#stmerge').onclick = async () => { const f = await pickBoxes(`Empty boxes into ${TABLES.boxes.title(box.data)}`, code); if (f && await consolidateBoxes(f, code)) viewStorage(); };
+  $('#undomv') && ($('#undomv').onclick = async () => { if (await undoConsolidate(S.lastMove.batch)) viewStorage(); });
   $('#stscan').onclick = async () => {
     for (let n = 0; ; n++) {
       const c = await openScanner(`Box ${box.data.box_no}: scan bag ${n + 1}`, undefined, { multi: true }); if (!c) break;
@@ -4858,7 +4926,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.73';
+const APPV = '1.74';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
