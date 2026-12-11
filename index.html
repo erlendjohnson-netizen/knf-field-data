@@ -3137,7 +3137,19 @@ function nextTemp(district, kind) {
 }
 async function custodyEvent(code, kind, action, extra = {}) {
   const r = mk('custody', null, { item_qr: code, item_kind: kind, action, to_person: me(), from_person: '', location: '', time: now(), ...extra, _status: 'complete', _missing: [] });
-  await save(r); return r;
+  await save(r);
+  // a box that was emptied (its bags moved to another box) is back in use as soon as a bag goes into it again
+  if (action === 'Placed in box' && kind === 'bag' && extra.box_qr && !extra.batch) {
+    const bx = live('boxes').find(b => b.data.qr === extra.box_qr);
+    if (bx?.data.emptied_into) {
+      const was = bx.data.emptied_into, d = { ...bx.data, reused_after: [...(bx.data.reused_after || []), { into: was, on: bx.data.emptied_on }] };
+      delete d.emptied_into; delete d.emptied_on; delete d.emptied_batch; bx.data = d; await save(bx);
+      const loc = extra.location && !/^Box /.test(extra.location) ? extra.location : (bx.data.location || 'In use');
+      const ev = mk('custody', null, { item_qr: bx.data.qr, item_kind: 'box', action: 'Transferred', to_person: me(), from_person: '', location: loc, time: now(), notes: `Box reused (its earlier contents went to ${was})`, _status: 'complete', _missing: [] });
+      await save(ev);
+    }
+  }
+  return r;
 }
 async function createBag(level, code, contents) {
   const b = mk('bags', level.id, {});
@@ -4239,7 +4251,7 @@ function pickBoxes(title, exclude, multi = true) {
 }
 function pickDestBox(exclude) {   // where a whole box goes: an existing box, a new storage box, or a scanned label
   return new Promise(resolve => {
-    const list = live('boxes').filter(b => b.data.qr !== exclude && !b.data.emptied_into).sort((a, b) => (/final storage/i.test(b.data.box_kind || '') - /final storage/i.test(a.data.box_kind || '')) || String(a.data.box_no).localeCompare(String(b.data.box_no), undefined, { numeric: true }));
+    const list = live('boxes').filter(b => b.data.qr !== exclude).sort((a, b) => (/final storage/i.test(b.data.box_kind || '') - /final storage/i.test(a.data.box_kind || '')) || String(a.data.box_no).localeCompare(String(b.data.box_no), undefined, { numeric: true }));
     const m = document.createElement('div'); m.className = 'modal';
     m.innerHTML = `<div class="card" style="max-width:520px"><b class="t">Move everything into which box?</b>
       <div class="btns" style="margin:6px 0"><button class="btn sm" id="pdnew">+ New storage box</button><button class="btn sm sec" id="pdscan">▣ Scan its label</button></div>
@@ -4926,7 +4938,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.74';
+const APPV = '1.75';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
