@@ -4563,7 +4563,13 @@ async function ensurePlaces() {   // same ids on every device, so the defaults n
 const placesList = () => live('places').sort((a, b) => (a.data.name || '').localeCompare(b.data.name || ''));
 const placeByName = n => live('places').find(r => r.data.name === n) || null;
 // the travel time for a day: its week plan's place, else a place whose name matches where they worked
-const defaultTravelH = d => { const wp = weekPlan(d.date), pl = placeByName(wp?.data.place) || live('places').find(p => d.where && (p.data.name.toLowerCase().includes(String(d.where).toLowerCase()) || String(d.where).toLowerCase().includes(p.data.name.split(' ')[0].toLowerCase()))); return pl ? num(pl.data.travel_h) : 2.25; };
+// everyone drives from and back to Lafayette: the week plan's place, else the place named in "where", else the district of a site named there
+const placeForDay = d => { const wp = weekPlan(d.date), w = String(d.where || '').toLowerCase();
+  let pl = placeByName(wp?.data.place) || live('places').find(p => w && (p.data.name.toLowerCase().includes(w) || w.includes(p.data.name.split(' ')[0].toLowerCase())));
+  if (!pl) { const st = live('sites').find(x => x.data.sitename && w.includes(x.data.sitename.toLowerCase())), dist = String(st?.data.district || '');
+    pl = live('places').find(p => /caney/i.test(dist) ? /caney/i.test(p.data.name) : /kisatchie/i.test(dist) ? /natchitoches|kisatchie/i.test(p.data.name) : /vernon|calcasieu|polk/i.test(dist) ? /leesville/i.test(p.data.name) : false); }
+  return pl || null; };
+const defaultTravelH = d => { const pl = placeForDay(d); return pl ? num(pl.data.travel_h) : 2.25; };
 const weekStart = date => { const t = utc(date), wd = new Date(t).getUTCDay(); return ymd(t - ((wd + 6) % 7) * dayMs); };   // Monday
 const weekPlan = date => live('weekplans').find(r => r.data.week_start === weekStart(date)) || null;
 function planFor(date) {   // what the week plan says for one date
@@ -4827,9 +4833,15 @@ function weekCheck(ws) {
     else if (z.length) issues.push({ t: `${usd(r.data.date)}: no hours for ${z.map(c => esc(c.name)).join(', ')} (start or end time missing)`, href: '#/fieldday/' + r.id }); });
   const real = fds.filter(r => (r.data.crew || []).some(c => crewHours(r.data, c)));
   const travel = real.some(r => isTravel(r.data.kind) || (r.data.trv_dir && num(r.data.trv_h) > 0));
-  const up = real.some(r => r.data.kind === 'travel_out' || (r.data.trv_dir === 'before' && num(r.data.trv_h) > 0)), home = real.some(r => r.data.kind === 'travel_back' || (r.data.trv_dir === 'after' && num(r.data.trv_h) > 0));
   const work = real.filter(r => !isTravel(r.data.kind));
-  return { days, fds, real, issues, travel, up, home, work };
+  // who has a drive up / drive home recorded this week (on a travel day, or added to a work day)
+  const workers = [...new Set(work.flatMap(r => (r.data.crew || []).filter(c => crewHours(r.data, c)).map(c => c.name)))];
+  const has = (dir, kind) => new Set(real.flatMap(r => (r.data.crew || []).filter(c => { const h = crewHours(r.data, c); return h && (r.data.kind === kind || (h.trav && h.trv_dir === dir)); }).map(c => c.name)));
+  const upSet = has('before', 'travel_out'), homeSet = has('after', 'travel_back');
+  const noUp = workers.filter(n => !upSet.has(n)), noHome = workers.filter(n => !homeSet.has(n));
+  if (noUp.length) issues.push({ t: `No drive up from Lafayette recorded for ${noUp.map(esc).join(', ')}`, href: '#trv' });
+  if (noHome.length) issues.push({ t: `No drive home to Lafayette recorded for ${noHome.map(esc).join(', ')}`, href: '#trv' });
+  return { days, fds, real, issues, travel, up: !noUp.length, home: !noHome.length, noUp, noHome, workers, work };
 }
 function viewWeekClose(qs) {
   if (!canLead()) return viewHours();
@@ -4837,29 +4849,57 @@ function viewWeekClose(qs) {
   const last = ymd(utc(ws) + 6 * dayMs); setTitle('Close the week');
   const names = [...new Set(C.real.flatMap(r => (r.data.crew || []).map(c => c.name)))].sort();
   const per = { days: C.days };
-  const tab = names.map(n => { const pd = personDays(n, per), v = Object.values(pd); return { n, pd, worked: v.reduce((a, x) => a + x.worked, 0), trav: v.reduce((a, x) => a + (x.trav || 0), 0), drive: v.reduce((a, x) => a + x.drive, 0), adj: v.reduce((a, x) => a + (x.adj || 0), 0), total: v.reduce((a, x) => a + x.total, 0) }; });
+  const tab = names.map(n => { const pd = personDays(n, per), v = Object.values(pd); return { n, pd, out: v.length, trdays: v.filter(x => x.travel).length, worked: v.reduce((a, x) => a + x.worked, 0), trav: v.reduce((a, x) => a + (x.trav || 0), 0), drive: v.reduce((a, x) => a + x.drive, 0), adj: v.reduce((a, x) => a + (x.adj || 0), 0), total: v.reduce((a, x) => a + x.total, 0) }; });
   const hard = C.issues.filter(x => x.hard), first = C.work[0], lastW = C.work[C.work.length - 1];
   $('#app').innerHTML = `<div class="crumbs"><a href="#/hours">Time</a></div>
     <h2>${closed ? '✅ Week closed' : 'Close the week'}: ${usd(ws)} – ${usd(last)}</h2>
     <div class="btns"><a class="btn sm sec" href="#/weekclose?w=${ymd(utc(ws) - 7 * dayMs)}">‹ Week before</a><a class="btn sm sec" href="#/weekclose?w=${ymd(utc(ws) + 7 * dayMs)}">Week after ›</a></div>
     ${closed ? `<div class="check okc">Closed ${esc(new Date(rec.data.closed_at).toLocaleString())} by ${esc(rec.data.closed_by)}. Days in this week can’t be changed unless the week is reopened.</div>` : ''}
-    ${C.issues.length ? `<div class="card" style="border:2px solid ${hard.length ? 'var(--bad)' : 'var(--warn)'}"><b>${hard.length ? 'Fix before closing' : 'Check these'}</b><ul style="margin:6px 0 0;padding-left:18px">${C.issues.map(x => `<li style="margin:4px 0"><a href="${x.href}">${x.t}</a>${x.del && !closed ? ` <button class="btn sm sec bad" data-delday="${x.del}">Delete this empty entry</button>` : ''}</li>`).join('')}</ul></div>` : ''}
-    ${C.work.length && (!C.up || !C.home) && !closed ? `<div class="card" style="border:2px solid var(--warn);margin-top:8px"><b>${C.travel ? `Travel: ${C.up ? 'drive up recorded ✓' : 'no drive up recorded'} · ${C.home ? 'drive home recorded ✓' : 'no drive home recorded'}` : 'No travel recorded this week'}</b><div class="help">If the crew drove up from Lafayette or drove home, add it here (or on the day’s page). Skip it if they didn’t.</div>
+    ${C.issues.length ? `<div class="card" style="border:2px solid ${hard.length ? 'var(--bad)' : 'var(--warn)'}"><b>${hard.length ? 'Fix before closing' : 'Check these'}</b><ul style="margin:6px 0 0;padding-left:18px">${C.issues.map(x => `<li style="margin:4px 0"><a href="${x.href}"${x.href === '#trv' ? ' data-totrv="1"' : ''}>${x.t}</a>${x.del && !closed ? ` <button class="btn sm sec bad" data-delday="${x.del}">Delete this empty entry</button>` : ''}</li>`).join('')}</ul></div>` : ''}
+    ${C.work.length && (!C.up || !C.home) && !closed ? `<div class="card" id="wc_trv" style="border:2px solid var(--warn);margin-top:8px"><b>Travel to and from Lafayette</b>
+      <div class="help">Everyone drives up from Lafayette and back each week. ${C.travel ? `Drive up recorded for ${esc(C.workers.filter(n => !C.noUp.includes(n)).join(', ') || 'nobody')}; drive home for ${esc(C.workers.filter(n => !C.noHome.includes(n)).join(', ') || 'nobody')}.` : 'Nothing recorded yet this week.'} Untick only someone who joined late or left early (add theirs separately).</div>
       <div class="grid" style="margin-top:6px"><div class="f"><label for="wc_th">Travel hours each way</label><input id="wc_th" inputmode="decimal" value="${esc(defaultTravelH(first.data))}"></div></div>
-      <div class="btns">${C.up ? '' : `<button class="btn sm" id="wc_up">+ Drove up before work on ${usd(first.data.date)}</button>`}${C.home || (lastW.id === first.id && first.data.trv_dir) ? '' : `<button class="btn sm" id="wc_home">+ Drove home after work on ${usd(lastW.data.date)}</button>`}</div></div>` : ''}
+      ${['up', 'home'].filter(k => (k === 'up' ? C.noUp : C.noHome).length).map(k => { const who = k === 'up' ? C.noUp : C.noHome, wd = k === 'up' ? first : lastW, other = ymd(utc(wd.data.date) + (k === 'up' ? -1 : 1) * dayMs);
+        return `<div style="border-top:1px solid var(--line);margin-top:8px;padding-top:6px" data-tr="${k}"><b>${k === 'up' ? 'Drive up' : 'Drive home'}</b>
+          <div style="display:flex;flex-direction:column;gap:4px;margin:4px 0">
+            <label style="display:flex;gap:6px;align-items:center"><input type="radio" name="wc_${k}" value="same" ${k === 'up' ? 'checked' : ''} style="width:20px;height:20px;min-height:0">${k === 'up' ? `Before work on ${usd(wd.data.date)} (start moves earlier)` : `After work on ${usd(wd.data.date)} (end moves later)`}</label>
+            <label style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><input type="radio" name="wc_${k}" value="day" ${k === 'home' ? 'checked' : ''} style="width:20px;height:20px;min-height:0">${k === 'up' ? `The day before, ${usd(other)}` : `The next morning, ${usd(other)}`} (its own travel day), leaving at <input type="time" data-trt="${k}" value="${k === 'up' ? '13:00' : '08:00'}" style="width:auto;min-height:32px;padding:2px 6px"></label></div>
+          <div style="display:flex;flex-wrap:wrap;gap:10px">${who.map(n => `<label style="display:flex;gap:4px;align-items:center"><input type="checkbox" data-trp="${k}" value="${esc(n)}" checked style="width:20px;height:20px;min-height:0">${esc(n)}</label>`).join('')}</div>
+          <div class="btns"><button class="btn sm" data-tradd="${k}">+ Add the ${k === 'up' ? 'drive up' : 'drive home'}</button></div></div>`; }).join('')}
+    </div>` : ''}
     <h3>Hours this week</h3>
-    <div class="card" style="overflow-x:auto"><table class="tgt" style="font-size:13px"><tr><th>Name</th>${C.days.map(x => `<th>${new Date(x + 'T12:00').toLocaleDateString(undefined, { weekday: 'short' })}<br><small>${usd(x).slice(0, -3)}</small></th>`).join('')}<th>Worked</th><th>Travel</th><th>Vehicle</th><th>± h</th><th>Total</th></tr>
-      ${tab.map(x => `<tr><td><b>${esc(x.n)}</b></td>${C.days.map(d => `<td>${x.pd[d] ? hrs(x.pd[d].total) + (x.pd[d].trav ? '<small> ✈</small>' : '') : ''}</td>`).join('')}<td>${hrs(x.worked)}</td><td>${x.trav ? hrs(x.trav) : '—'}</td><td>${x.drive ? hrs(x.drive) : '—'}</td><td>${x.adj ? hrs(x.adj) : '—'}</td><td><b>${hrs(x.total)}</b></td></tr>`).join('') || '<tr><td colspan="13" class="help">No hours this week</td></tr>'}</table>
-      <div class="help">✈ = includes travel. Totals are worked hours (30 min lunch off each work day) + travel + own-vehicle hour + any ± adjustments.</div></div>
+    <div class="card" style="overflow-x:auto"><table class="tgt" style="font-size:13px"><tr><th>Name</th>${C.days.map(x => `<th>${new Date(x + 'T12:00').toLocaleDateString(undefined, { weekday: 'short' })}<br><small>${usd(x).slice(0, -3)}</small></th>`).join('')}<th>Days out</th><th>Worked</th><th>Travel</th><th>Vehicle</th><th>± h</th><th>Total</th></tr>
+      ${tab.map(x => `<tr><td><b>${esc(x.n)}</b></td>${C.days.map(d => `<td>${x.pd[d] ? hrs(x.pd[d].total) + (x.pd[d].trav ? '<small> ✈</small>' : '') : ''}</td>`).join('')}<td>${x.out}${x.trdays ? ` <small>(${x.trdays} travel)</small>` : ''}</td><td>${hrs(x.worked)}</td><td>${x.trav ? hrs(x.trav) : '—'}</td><td>${x.drive ? hrs(x.drive) : '—'}</td><td>${x.adj ? hrs(x.adj) : '—'}</td><td><b>${hrs(x.total)}</b></td></tr>`).join('') || '<tr><td colspan="14" class="help">No hours this week</td></tr>'}</table>
+      <div class="help">✈ = includes travel. Days out counts work days and travel days (a drive home the next morning is its own day, e.g. for per diem). Totals are worked hours (30 min lunch off each work day) + travel + own-vehicle hour + any ± adjustments.</div></div>
     <div class="formbar">${closed ? '<button class="btn sec" id="wc_reopen">Reopen the week</button>' : `<button class="btn${hard.length ? ' dim' : ''}" id="wc_close">✓ Close the week</button>`}<a class="btn sec" href="#/hours">Back</a></div>`;
-  const addTrv = async (r, dir) => { const h = num($('#wc_th').value.replace(',', '.')); if (h == null || h <= 0 || h > 12) return toast('Travel hours between 0 and 12');
-    r.data = { ...r.data, trv_dir: dir, trv_h: h }; dayLog(r, `Travel added at week close: ${h} h ${dir === 'before' ? 'driving up before work' : 'driving home after work'}`); await save(r); toast(`Added ${h} h travel on ${usd(r.data.date)}`); viewWeekClose(qs); };
-  $('#wc_up') && ($('#wc_up').onclick = () => addTrv(first, 'before'));
-  $('#wc_home') && ($('#wc_home').onclick = () => addTrv(lastW, 'after'));
+  $('#app').querySelectorAll('[data-totrv]').forEach(a => a.onclick = ev => { ev.preventDefault(); $('#wc_trv')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+  $('#app').querySelectorAll('[data-tradd]').forEach(b => b.onclick = async () => {
+    const k = b.dataset.tradd, box = b.closest('[data-tr]'), h = num($('#wc_th').value.replace(',', '.'));
+    if (h == null || h <= 0 || h > 12) return toast('Travel hours between 0 and 12');
+    const who = [...box.querySelectorAll('[data-trp]:checked')].map(x => x.value); if (!who.length) return toast('Tick who travelled');
+    const how = box.querySelector(`input[name=wc_${k}]:checked`).value, wd = k === 'up' ? first : lastW;
+    if (how === 'same') {   // added to the work day; anyone not ticked is left out of it
+      if (wd.data.trv_dir) return toast(`${usd(wd.data.date)} already has travel: use a travel day instead`);
+      const dir = k === 'up' ? 'before' : 'after';
+      wd.data = { ...wd.data, trv_dir: dir, trv_h: h, crew: (wd.data.crew || []).map(c => who.includes(c.name) ? (({ no_travel, ...x }) => x)(c) : { ...c, no_travel: 1 }) };
+      dayLog(wd, `Travel added at week close: ${h} h ${dir === 'before' ? 'driving up before work' : 'driving home after work'} (${who.join(', ')})`); await save(wd);
+      toast(`Added ${h} h travel on ${usd(wd.data.date)}`);
+    } else {                // its own travel day (the evening before, or the next morning)
+      const date = ymd(utc(wd.data.date) + (k === 'up' ? -1 : 1) * dayMs), t = box.querySelector(`[data-trt="${k}"]`).value || (k === 'up' ? '13:00' : '08:00');
+      const e = tmin(t) + Math.round(h * 60), end = pad(Math.floor(e / 60) % 24, 2) + ':' + pad(e % 60, 2);
+      const pl = placeForDay(wd.data), place = pl?.data.name || wd.data.where || '', from = 'Lafayette';
+      const r = mk('fielddays', null, {});
+      r.data = { date, kind: k === 'up' ? 'travel_out' : 'travel_back', place, lead: me(), lead_uid: S.session?.uid || null, day_status: 'closed', started: now(), ended: now(), start_time: t, travel_h: h,
+        where: k === 'up' ? `${from} → ${place}` : `${place} → ${from}`, crew: (wd.data.crew || []).filter(c => who.includes(c.name)).map(c => ({ name: c.name, uid: c.uid || null, start: t, end, own_vehicle: false })), notes: '', _status: 'complete', _missing: [] };
+      dayLog(r, `Travel day added at week close (${h} h, ${who.length} people)`); await save(r);
+      toast(`Travel day added: ${usd(date)}, ${h} h`);
+    }
+    viewWeekClose(qs);
+  });
   $('#app').querySelectorAll('[data-delday]').forEach(b => b.onclick = async () => { const r = get(b.dataset.delday); if (!r) return; if (!(await ask(`Delete the empty entry on ${usd(r.data.date)}? It has no hours for anyone.`, 'Delete it', 'Keep it'))) return; await softDelete(r); toast('Deleted'); viewWeekClose(qs); });
   $('#wc_close') && ($('#wc_close').onclick = async () => {
     if (hard.length) return toast('Close the open day(s) first');
-    if (!(await ask(`Close the week of ${usd(ws)}?${C.issues.length ? `\n\n${C.issues.length} thing(s) above to check.` : ''}${C.work.length && !C.travel ? '\n\nNo travel is recorded this week.' : ''}\n\nTotals: ${tab.map(x => `${x.n} ${hrs(x.total)} h`).join(', ')}`, 'Close the week', 'Not yet'))) return;
+    if (!(await ask(`Close the week of ${usd(ws)}?${C.issues.length ? `\n\n${C.issues.length} thing(s) above to check.` : ''}${C.noUp.length || C.noHome.length ? '\n\nTravel to or from Lafayette is still missing for some people.' : ''}\n\nTotals: ${tab.map(x => `${x.n} ${hrs(x.total)} h`).join(', ')}`, 'Close the week', 'Not yet'))) return;
     const r = rec || Object.assign(mk('weekplans', null, { week_start: ws, days: {}, crew: [], _status: 'complete', _missing: [] }), { id: await siteUUID('week:' + ws) });
     r.data = { ...r.data, week_start: ws, closed: 1, closed_at: now(), closed_by: me(), totals: tab.map(x => ({ name: x.n, worked: +x.worked.toFixed(2), travel: +x.trav.toFixed(2), vehicle: x.drive, adj: x.adj, total: +x.total.toFixed(2) })), log: [...(r.data.log || []), { t: now(), by: me(), what: 'week closed' }] };
     await save(r); toast('✓ Week closed'); viewWeekClose(qs);
@@ -5056,7 +5096,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.77';
+const APPV = '1.78';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
