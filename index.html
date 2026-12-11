@@ -3977,7 +3977,7 @@ async function viewScan(code) {
         <div><span>Site</span><br><a href="#/site/${site?.id}">${esc(site?.data.sitename || '?')}</a></div>
         <div><span>Provenience</span><br>${ex ? `<a href="#/rec/${ex.id}">${esc(TABLES.excavations.title(ex.data))}</a>` : '?'} · ${lv ? `<a href="#/rec/${lv.id}">EU ${esc(lv.data.excavation_unit)} Lvl ${esc(lv.data.levelno)} (${esc(lv.data.top_cm)}–${esc(lv.data.bgscm)} cm)</a>` : ''}</div>
         <div><span>Bag no. · contents</span><br>${esc(bag.data.bag_no)} · ${esc(bag.data.contents || '')}</div>
-        <div><span>Now held by</span><br><b>${esc(st.holder || '—')}</b>${st.location ? ' · ' + esc(st.location) : ''}</div>
+        ${st.box ? (() => { const bs = itemState(st.box); return `<div><span>Where (with its box)</span><br><b>${esc(bs.location || boxRec?.data.location || '—')}</b>${bs.last ? ` <span class="help">· ${esc(bs.last.data.action.toLowerCase())} ${esc(new Date(bs.last.data.time).toLocaleDateString())}</span>` : ''}</div>`; })() : `<div><span>Now held by</span><br><b>${esc(st.holder || '—')}</b>${st.location ? ' · ' + esc(st.location) : ''}</div>`}
         <div><span>Box</span><br>${st.box ? `<a href="#/scan/${esc(st.box)}">${esc(boxRec ? TABLES.boxes.title(boxRec.data) : st.box)}</a>` : 'not boxed'}</div>
       </div>
       ${code.startsWith('N-') ? '<div class="check">This bag was recorded <b>without a QR label</b>. Staple a new label on and press “Attach / replace QR label”.</div>' : ''}
@@ -4090,6 +4090,46 @@ function custodyWhat(code) {
   if (box) return `${TABLES.boxes.title(box.data)} · ${boxContents(code).length} bags`;
   return 'not registered yet';
 }
+/* ================= boxes arriving at the lab =================
+   Custody is tracked by box once artifacts are boxed: scan each box as it comes in (no bag scanning),
+   then consolidate them into storage boxes from the same screen. */
+const LAB_PLACE = 'LPAL lab';
+const boxAtLab = code => { const st = itemState(code); return st.last && ['Received at lab', 'Returned to storage', 'Curated'].includes(st.last.data.action) || /lab|LPAL|shelf|curation/i.test(st.location || ''); };
+function viewLabIn() {
+  setTitle('Boxes arriving at the lab');
+  const L = S.labin && S.labin.day === today() ? S.labin : (S.labin = { day: today(), codes: [] });
+  const boxRec = c => live('boxes').find(b => b.data.qr === c);
+  const here = L.codes.filter(c => boxRec(c));
+  const away = live('boxes').filter(b => boxContents(b.data.qr).length && !boxAtLab(b.data.qr) && !here.includes(b.data.qr) && !/final storage/i.test(b.data.box_kind || ''));
+  const row = c => { const b = boxRec(c), sm = boxSummary(c); return `<label class="row" style="cursor:pointer"><input type="checkbox" data-lc="${esc(c)}" ${sm.bags.length ? 'checked' : 'disabled'} style="width:22px;height:22px;min-height:0;margin-right:8px"><div class="t"><b>${esc(TABLES.boxes.title(b.data))}</b> <span class="code">${esc(c)}</span><small>${sm.bags.length ? `${sm.bags.length} bag${sm.bags.length > 1 ? 's' : ''} · ${esc(sm.sites.join(', '))}` : 'empty (already consolidated)'}</small></div><a class="btn sm sec" href="#/scan/${esc(c)}" onclick="event.stopPropagation()">Open</a></label>`; };
+  $('#app').innerHTML = `<div class="crumbs"><a href="#/custody">Custody</a></div><h2>Boxes arriving at the lab</h2>
+    <div class="help">Scan each field box as it comes in: the box is logged as received at the lab, with every bag in it. No need to scan the bags. Then move them into storage boxes below.</div>
+    <div class="btns" style="margin-top:8px"><button class="btn big" id="lbscan">📷 Scan boxes coming in</button></div>
+    <h3>Checked in today (${here.length})</h3>
+    <div class="list">${here.map(row).join('') || '<div class="empty">None yet: press “Scan boxes coming in”.</div>'}</div>
+    ${here.some(c => boxContents(c).length) ? `<div class="card" style="margin-top:8px"><b>Consolidate</b><div class="help">Moves every bag in the ticked boxes into one storage box (recorded as moved with its box; you can undo it). The field boxes can then be reused.</div>
+      <div class="btns"><button class="btn" id="lbmerge">📦 Move the ticked boxes into a storage box…</button></div></div>` : ''}
+    ${away.length ? `<h3>Boxes with bags not checked in at the lab yet (${away.length})</h3><div class="list">${away.map(b => `<a class="row" href="#/scan/${esc(b.data.qr)}"><div class="t"><b>${esc(TABLES.boxes.title(b.data))}</b> <span class="code">${esc(b.data.qr)}</span><small>${boxContents(b.data.qr).length} bags · last seen: ${esc(itemState(b.data.qr).location || b.data.location || 'not recorded')}</small></div><span aria-hidden="true">›</span></a>`).join('')}</div>` : ''}
+    <div class="btns" style="margin-top:10px"><a class="btn sec" href="#/storage">Final storage boxes</a><a class="btn sec" href="#/boxes">All boxes</a></div>`;
+  $('#lbscan').onclick = async () => {
+    for (;;) {
+      const c = await openScanner(`Scan a box coming into the lab (${L.codes.length} so far)`, undefined, { multi: true }); if (!c) break;
+      if (!c.startsWith('X-')) { scanFeedback('bad'); toast('That is a bag label: scan the box labels'); continue; }
+      const b = boxRec(c); if (!b) { scanFeedback('bad'); toast(`${c} isn’t a registered box`); continue; }
+      if (L.codes.includes(c)) { scanFeedback('bad'); toast(`${b.data.box_no} is already checked in`); continue; }
+      const st = itemState(c);
+      await custodyEvent(c, 'box', 'Received at lab', { from_person: st.holder, location: LAB_PLACE, notes: `Box checked in at the lab with ${boxContents(c).length} bag(s)` });
+      L.codes.push(c); scanFeedback('ok'); toast(`✓ ${TABLES.boxes.title(b.data)}: ${boxContents(c).length} bags`);
+    }
+    viewLabIn();
+  };
+  $('#lbmerge') && ($('#lbmerge').onclick = async () => {
+    const pick = [...document.querySelectorAll('[data-lc]:checked')].map(i => i.dataset.lc); if (!pick.length) return toast('Tick at least one box');
+    const to = await pickDestBox(null); if (!to) return;
+    if (pick.includes(to)) return toast('That box is one of the ticked boxes');
+    if (await consolidateBoxes(pick, to)) location.hash = '#/scan/' + to;
+  });
+}
 function viewCustody() {
   setTitle('Artifact custody');
   const q = (S.cq || '').trim().toLowerCase();
@@ -4104,13 +4144,13 @@ function viewCustody() {
   $('#app').innerHTML = `<h2>Artifact custody</h2>
     <div class="cgrid" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px">
       <button class="btn big" id="cscan" style="min-height:88px;flex-direction:column">▣ Look up<small style="display:block;font-weight:400;font-size:12px">scan any bag or box</small></button>
-      <a class="btn big" href="#/move" style="min-height:88px;flex-direction:column;display:flex;justify-content:center;align-items:center">⇄ Move items<small style="display:block;font-weight:400;font-size:12px">into a box · to a person · to the lab</small></a>
+      <a class="btn big" href="#/labin" style="min-height:88px;flex-direction:column;display:flex;justify-content:center;align-items:center">🏛 Boxes arriving at the lab<small style="display:block;font-weight:400;font-size:12px">scan boxes in · consolidate into storage</small></a>
       <a class="btn big sec" href="#/daycheck" style="min-height:70px;display:flex;justify-content:center;align-items:center;flex-direction:column">☑ End-of-day bag check${dc ? '<small style="font-size:12px">in progress</small>' : ''}</a>
       <a class="btn big sec" href="#/storage" style="min-height:70px;display:flex;justify-content:center;align-items:center">📦 Final storage</a>
     </div>
     <div class="card" style="margin-top:10px"><div class="f"><label for="cq">Find by code or what’s written on the bag</label><input id="cq" value="${esc(S.cq || '')}" placeholder="e.g. B-7K2M  ·  16NA669 TU1  ·  shelf 4B" autocomplete="off" autocapitalize="characters"></div>
       ${q.length >= 2 ? `<div class="list" style="margin-top:6px">${hits.map(h => `<a class="row" href="#/scan/${esc(h.code)}"><div class="t"><b class="code">${esc(h.code)}</b> <span class="badge">${h.kind}</span><small>${esc(custodyWhat(h.code))} · ${esc(itemState(h.code).box ? 'in box ' + itemState(h.code).box : itemState(h.code).location || '')}</small></div><span aria-hidden="true">›</span></a>`).join('') || '<div class="empty">Nothing matches</div>'}</div>` : '<div class="help">Two or more letters: searches label codes (including replaced ones), sites, units, levels, contents and box locations.</div>'}</div>
-    <div class="btns"><a class="btn sec" href="#/boxes">All boxes</a><a class="btn sec" href="#/labels">⎙ Print labels</a></div>
+    <div class="btns"><a class="btn sec" href="#/boxes">All boxes</a><a class="btn sec" href="#/labels">⎙ Print labels</a><a class="btn sec" href="#/move">⇄ Other moves (single bags, hand-overs)</a></div>
     ${recent.length ? `<h3>Your recent moves</h3><div class="card hist">${recent.map(e => `<div><a href="#/scan/${esc(e.data.item_qr)}"><b class="code">${esc(e.data.item_qr)}</b></a> · ${esc(e.data.action)}${e.data.box_qr ? ' → box ' + esc(e.data.box_qr) : ''}${e.data.to_person && e.data.action === 'Transferred' ? ' → ' + esc(e.data.to_person) : ''} <span class="help">${esc(new Date(e.data.time).toLocaleString())}</span></div>`).join('')}</div>` : ''}`;
   $('#cscan').onclick = async () => { const c = await openScanner('Scan any bag or box label'); if (c) location.hash = '#/scan/' + c; };
   const inp = $('#cq'); let t = null;
@@ -4843,7 +4883,7 @@ function render() {
   const h = location.hash || '#/';
   const [path, qs] = h.slice(1).split('?');
   const seg = path.split('/').filter(Boolean);
-  const tab = { sites: 'field', site: 'field', rec: 'field', closed: 'field', closeout: 'field', fix: 'field', siteclose: 'field', window: 'field', edit: 'field', new: 'field', lab: 'lab', catalog: 'lab', storage: 'lab', boxlabel: 'custody', c14: 'lab', scan: 'custody', boxes: 'custody', labels: 'custody', daycheck: 'custody', custody: 'custody', fieldday: 'time', hours: 'time', timesheet: 'time', week: 'time', places: 'time', move: 'custody', data: 'data' }[seg[0]] || (seg.length ? '' : 'home');
+  const tab = { sites: 'field', site: 'field', rec: 'field', closed: 'field', closeout: 'field', fix: 'field', siteclose: 'field', window: 'field', edit: 'field', new: 'field', lab: 'lab', catalog: 'lab', storage: 'lab', boxlabel: 'custody', c14: 'lab', scan: 'custody', boxes: 'custody', labels: 'custody', daycheck: 'custody', custody: 'custody', fieldday: 'time', hours: 'time', timesheet: 'time', week: 'time', places: 'time', move: 'custody', labin: 'custody', data: 'data' }[seg[0]] || (seg.length ? '' : 'home');
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.t === tab));
   $('#tab_time')?.classList.toggle('hidden', !canLead());
   if (scanStream) { scanStream.getTracks().forEach(t => t.stop()); scanStream = null; document.querySelectorAll('.modal').forEach(m => m.remove()); }
@@ -4905,6 +4945,7 @@ function render() {
     case 'daycheck': return viewDayCheck();
     case 'custody': return viewCustody();
     case 'move': return viewMove();
+    case 'labin': return viewLabIn();
     case 'parishes': return viewParishKey();
     case 'offline': return viewOffline();
     case 'setup': return viewSetup();
@@ -4938,7 +4979,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.75';
+const APPV = '1.76';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
