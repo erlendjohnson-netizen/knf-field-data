@@ -4490,6 +4490,7 @@ async function importJSON(e) {
 const LEAD_ROLES = ['PI / Co-PI', 'Field director / crew chief'];
 const canLead = () => LEAD_ROLES.includes(S.settings.role);
 const LUNCH_MIN = 30;
+const PACK_H = 0.5;   // packing / unpacking the truck, added to every drive to or from Lafayette (editable on each day)
 const nowHM = () => { const d = new Date(); return pad(d.getHours(), 2) + ':' + pad(d.getMinutes(), 2); };
 const tmin = t => { const m = /^(\d{1,2}):(\d{2})/.exec(t || ''); return m ? +m[1] * 60 + +m[2] : null; };
 const t12 = m => { if (m == null) return ''; const h = Math.floor(m / 60) % 24, mm = m % 60; return `${h % 12 || 12}${mm ? ':' + pad(mm, 2) : ''}`; };   // like the UL sheet: 8:30, 12, 6:30
@@ -4499,15 +4500,15 @@ const isTravel = k => /^travel/.test(k || '');
 const kindLabel = k => LISTS.day_kind[k] || (isTravel(k) ? 'Travel day' : 'Field day');
 function crewHours(day, c) {
   // travel to / from the field: paid the place's set travel time (no lunch), from the time they left
-  if (isTravel(day.kind) && num(day.travel_h) != null && !c.by_clock) { const s = tmin(c.start); if (s == null) return null; const m = Math.round(num(day.travel_h) * 60);
-    const adj = num(c.adj_h) || 0; return { worked: 0, trav: num(day.travel_h), drive: 0, adj, total: Math.max(0, num(day.travel_h) + adj), in1: s, out1: s + m, in2: null, out2: null, travel: 1 }; }
+  if (isTravel(day.kind) && num(day.travel_h) != null && !c.by_clock) { const s = tmin(c.start); if (s == null) return null; const tv = num(day.travel_h) + (num(day.pack_h) || 0), m = Math.round(tv * 60);
+    const adj = num(c.adj_h) || 0; return { worked: 0, trav: tv, pack: num(day.pack_h) || 0, drive: 0, adj, total: Math.max(0, tv + adj), in1: s, out1: s + m, in2: null, out2: null, travel: 1 }; }
   const s = tmin(c.start), e = tmin(c.end); if (s == null || e == null || e <= s) return null;
   const lunchAt = (s <= 11 * 60 + 30 && e >= 13 * 60) ? 12 * 60 : Math.max(s, Math.round(((s + e) / 2 - 15) / 15) * 15);
   const worked = Math.max(0, (e - s - LUNCH_MIN) / 60), drive = c.own_vehicle && !isTravel(day.kind) ? 1 : 0;
   const adj = num(c.adj_h) || 0;
   // driving up before work or home after work on the same day: the set travel time is added (in before the start, or out after the end)
-  const trv = !isTravel(day.kind) && num(day.trv_h) > 0 && day.trv_dir && !c.no_travel ? num(day.trv_h) : 0, tm = Math.round(trv * 60);
-  return { worked, trav: trv, trv_dir: trv ? day.trv_dir : '', drive, adj, total: Math.max(0, worked + trv + drive + adj), in1: trv && day.trv_dir === 'before' ? s - tm : s, out1: lunchAt, in2: lunchAt + LUNCH_MIN, out2: trv && day.trv_dir === 'after' ? e + tm : e };
+  const trv = !isTravel(day.kind) && num(day.trv_h) > 0 && day.trv_dir && !c.no_travel ? num(day.trv_h) + (num(day.pack_h) || 0) : 0, tm = Math.round(trv * 60);
+  return { worked, trav: trv, pack: trv ? num(day.pack_h) || 0 : 0, trv_dir: trv ? day.trv_dir : '', drive, adj, total: Math.max(0, worked + trv + drive + adj), in1: trv && day.trv_dir === 'before' ? s - tm : s, out1: lunchAt, in2: lunchAt + LUNCH_MIN, out2: trv && day.trv_dir === 'after' ? e + tm : e };
 }
 const openDays = () => live('fielddays').filter(r => r.data.day_status === 'open').sort((a, b) => (a.data.date < b.data.date ? 1 : -1));
 const todayOpenDay = () => openDays().find(r => r.data.date === today()) || null;
@@ -4609,7 +4610,7 @@ async function viewFieldDayNew() {
     document.querySelectorAll('.fdvehl').forEach(x => x.classList.toggle('hidden', tr));
     $('#fd_tl').textContent = tr ? 'Left at' : 'Leaving the hotel at';
     $('#fd_go').textContent = tr ? '✓ Record the travel day' : '▶ Start the day';
-    $('#fd_info').innerHTML = tr ? (pr ? `<div class="check okc">${esc(k === 'travel_back' ? `${pr.data.name} → ${pr.data.from || 'home'}` : `${pr.data.from || 'Home'} → ${pr.data.name}`)}: everyone is paid <b>${hrs(num(pr.data.travel_h))} h</b> (set travel time, no lunch). The day is recorded and closed in one step.</div>` : '<div class="check">Pick the place so the travel time can be filled in.</div>')
+    $('#fd_info').innerHTML = tr ? (pr ? `<div class="check okc">${esc(k === 'travel_back' ? `${pr.data.name} → ${pr.data.from || 'home'}` : `${pr.data.from || 'Home'} → ${pr.data.name}`)}: everyone is paid <b>${hrs(num(pr.data.travel_h) + PACK_H)} h</b> (${hrs(num(pr.data.travel_h))} h driving + ${hrs(PACK_H)} h packing; no lunch). The day is recorded and closed in one step.</div>` : '<div class="check">Pick the place so the travel time can be filled in.</div>')
       : '<div class="help">Press Start when the crew leaves the hotel; close the day back at the hotel after the bag check. Lunch (30 min) is deducted. “Drove own vehicle” adds 1 h.</div>';
   };
   $('#fd_kind').onchange = info; $('#fd_place').onchange = info; info();
@@ -4623,7 +4624,7 @@ async function viewFieldDayNew() {
     if (live('fielddays').some(r => r.data.date === date && r.data.lead === me() && r.data.kind === kind) && !(await ask(`You already have a ${kindLabel(kind).toLowerCase()} for ${date}. Record another one?`, 'Yes', 'Cancel'))) return;
     const r = mk('fielddays', null, {});
     r.data = { date, kind, place, lead: me(), lead_uid: S.session?.uid || null, day_status: 'open', started: now(), start_time: t, where: $('#fd_where').value.trim() || (tr ? (kind === 'travel_back' ? `${place} → ${pr.data.from || 'home'}` : `${pr.data.from || 'Home'} → ${place}`) : place), crew, notes: '', log: [], _status: 'complete', _missing: [] };
-    if (tr) { r.data.travel_h = num(pr.data.travel_h); const e = tmin(t) + Math.round(r.data.travel_h * 60); crew.forEach(c => c.end = pad(Math.floor(e / 60) % 24, 2) + ':' + pad(e % 60, 2)); r.data.day_status = 'closed'; r.data.ended = now(); }
+    if (tr) { r.data.travel_h = num(pr.data.travel_h); r.data.pack_h = PACK_H; const e = tmin(t) + Math.round((r.data.travel_h + PACK_H) * 60); crew.forEach(c => c.end = pad(Math.floor(e / 60) % 24, 2) + ':' + pad(e % 60, 2)); r.data.day_status = 'closed'; r.data.ended = now(); }
     dayLog(r, tr ? `Travel day recorded (${r.data.travel_h} h, ${crew.length} people)` : `Started (${crew.length} on the crew)`); await save(r); runSync();
     toast(tr ? 'Travel day recorded ✓' : 'Field day started ✓'); location.hash = '#/hours';
   };
@@ -4697,7 +4698,7 @@ function viewFieldDay(id, qs) {
   const tot = crew.reduce((a, c) => a + (crewHours(d, c)?.total || 0), 0);
   $('#app').innerHTML = `<div class="crumbs"><a href="#/hours">Time</a></div>
     <h2>${esc(kindLabel(d.kind))} · ${esc(d.date)} <span class="badge${open ? '' : ' pos'}">${open ? 'open' : 'closed'}</span></h2>
-    <div class="help">Lead <b>${esc(d.lead)}</b>${d.where ? ' · ' + esc(d.where) : ''} ${isTravel(d.kind) && d.travel_h != null ? ` · travel: <b>${hrs(num(d.travel_h))} h</b> each (set travel time, no lunch, no own-vehicle hour)` : isTravel(d.kind) ? ' · lunch 30 min deducted · travel day: no own-vehicle hour' : ' · lunch 30 min deducted'}</div>
+    <div class="help">Lead <b>${esc(d.lead)}</b>${d.where ? ' · ' + esc(d.where) : ''} ${isTravel(d.kind) && d.travel_h != null ? ` · travel: <b>${hrs(num(d.travel_h) + (num(d.pack_h) || 0))} h</b> each (${hrs(num(d.travel_h))} h driving${num(d.pack_h) ? ` + ${hrs(num(d.pack_h))} h packing` : ''}; no lunch, no own-vehicle hour)` : isTravel(d.kind) ? ' · lunch 30 min deducted · travel day: no own-vehicle hour' : ' · lunch 30 min deducted'}</div>
     ${ed && open && d.lead !== me() ? `<div class="btns"><button class="btn sm sec" id="fd_lead">I’m taking over as lead</button></div>` : ''}
     <div class="card" style="margin-top:8px;overflow-x:auto"><table class="tgt fdtab"><tr><th>Name</th><th>Start</th><th>End</th><th>Own vehicle</th><th>Hours</th>${ed ? '<th></th>' : ''}</tr>
       ${crew.map((c, i) => { const h = crewHours(d, c), ix = (d.crew || []).indexOf(c); return `<tr data-i="${ix}"><td><b>${esc(c.name)}</b></td>
@@ -4710,8 +4711,9 @@ function viewFieldDay(id, qs) {
     ${ed ? `<div class="qrrow"><input id="fd_add" placeholder="Add a person (late arrival or no login)"><button class="btn sm sec" id="fd_addb">Add</button></div>` : ''}
     ${!isTravel(d.kind) ? `<div class="card" style="margin-top:8px"><b>Travel this day</b>
       <div class="grid" style="margin-top:4px"><div class="f w2"><label for="fd_trd">Drove to or from the field today?</label><select id="fd_trd" ${ed ? '' : 'disabled'}><option value="">No travel</option><option value="before" ${d.trv_dir === 'before' ? 'selected' : ''}>Drove up before work (start time moves earlier)</option><option value="after" ${d.trv_dir === 'after' ? 'selected' : ''}>Drove home after work (end time moves later)</option></select></div>
-        <div class="f"><label for="fd_trh">Travel hours</label><input id="fd_trh" inputmode="decimal" value="${esc(d.trv_h ?? defaultTravelH(d))}" ${ed ? '' : 'disabled'}></div></div>
-      <div class="help">Added to everyone on the crew, with no lunch taken off. Someone who didn’t ride with the crew: untick them here.${d.trv_dir ? '' : ' Use a separate travel day instead if no fieldwork was done that day.'}</div>
+        <div class="f"><label for="fd_trh">Driving (h)</label><input id="fd_trh" inputmode="decimal" value="${esc(d.trv_h ?? defaultTravelH(d))}" ${ed ? '' : 'disabled'}></div>
+        <div class="f"><label for="fd_trp">Packing / unpacking (h)</label><input id="fd_trp" inputmode="decimal" value="${esc(d.trv_dir ? (d.pack_h ?? 0) : PACK_H)}" ${ed ? '' : 'disabled'}></div></div>
+      <div class="help">Driving plus ${hrs(PACK_H)} h packing or unpacking the truck (the usual allowance each way), added to everyone on the crew, with no lunch taken off. Someone who didn’t ride with the crew: untick them here.${d.trv_dir ? '' : ' Use a separate travel day instead if no fieldwork was done that day.'}</div>
       ${d.trv_dir && ed ? `<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:4px">${(d.crew || []).map((c, i) => `<label style="display:flex;gap:4px;align-items:center"><input type="checkbox" data-trvc="${i}" ${c.no_travel ? '' : 'checked'} style="width:20px;height:20px;min-height:0">${esc(c.name)}</label>`).join('')}</div>` : ''}</div>` : ''}
     <div class="card" style="margin-top:8px"><div class="f"><label for="fd_notes">Notes</label><textarea id="fd_notes" rows="2" ${ed ? '' : 'disabled'}>${esc(d.notes || '')}</textarea></div></div>
     <div class="formbar">${ed && open ? `<button class="btn" id="fd_close">Close the day (back at the hotel)…</button>` : ''}${!open && isAdmin() ? '<button class="btn sec" id="fd_reopen">Reopen</button>' : ''}<a class="btn sec" href="#/">Home</a></div>
@@ -4720,17 +4722,18 @@ function viewFieldDay(id, qs) {
     ${canLead() && (d.log || []).length ? `<details style="margin-top:8px"><summary class="help">Change log (${d.log.length})</summary><ul class="help">${d.log.map(l => `<li>${esc(new Date(l.t).toLocaleString())} · ${esc(l.by)}: ${esc(l.what)}</li>`).join('')}</ul></details>` : ''}`;
   const commit = async (what) => { dayLog(r, what); await save(r); viewFieldDay(id); };
   if (ed && !isTravel(d.kind)) {
-    const setTrv = () => { const dir = $('#fd_trd').value, h = num($('#fd_trh').value.replace(',', '.'));
-      if (dir && (h == null || h <= 0 || h > 12)) return toast('Travel hours between 0 and 12');
-      d.trv_dir = dir; if (dir) d.trv_h = h; else delete d.trv_h;
-      commit(dir ? `Travel added: ${h} h ${dir === 'before' ? 'driving up before work' : 'driving home after work'}` : 'Travel removed'); };
-    $('#fd_trd').onchange = setTrv; $('#fd_trh').onchange = () => { if ($('#fd_trd').value) setTrv(); };
+    const setTrv = () => { const dir = $('#fd_trd').value, h = num($('#fd_trh').value.replace(',', '.')), pk = num($('#fd_trp').value.replace(',', '.')) ?? 0;
+      if (dir && (h == null || h <= 0 || h > 12)) return toast('Driving hours between 0 and 12');
+      if (dir && (pk < 0 || pk > 4)) return toast('Packing hours between 0 and 4');
+      d.trv_dir = dir; if (dir) { d.trv_h = h; d.pack_h = pk; } else { delete d.trv_h; delete d.pack_h; }
+      commit(dir ? `Travel: ${h} h ${dir === 'before' ? 'driving up before work' : 'driving home after work'} + ${pk} h packing` : 'Travel removed'); };
+    $('#fd_trd').onchange = setTrv; $('#fd_trh').onchange = $('#fd_trp').onchange = () => { if ($('#fd_trd').value) setTrv(); };
     $('#app').querySelectorAll('[data-trvc]').forEach(cb => cb.onchange = () => { const c = d.crew[+cb.dataset.trvc]; if (cb.checked) delete c.no_travel; else c.no_travel = 1; commit(`${c.name}: ${cb.checked ? 'travelled with the crew' : 'did not travel with the crew'}`); });
   }
   if (ed) {
     $('#app').querySelectorAll('.fdtab [data-k]').forEach(inp => inp.onchange = () => {
       const c = d.crew[+inp.closest('tr').dataset.i], k = inp.dataset.k, v = inp.type === 'checkbox' ? inp.checked : inp.value;
-      c[k] = v; if (k === 'start' && isTravel(d.kind) && d.travel_h != null && tmin(v) != null) { const e = tmin(v) + Math.round(num(d.travel_h) * 60); c.end = pad(Math.floor(e / 60) % 24, 2) + ':' + pad(e % 60, 2); }
+      c[k] = v; if (k === 'start' && isTravel(d.kind) && d.travel_h != null && tmin(v) != null) { const e = tmin(v) + Math.round((num(d.travel_h) + (num(d.pack_h) || 0)) * 60); c.end = pad(Math.floor(e / 60) % 24, 2) + ':' + pad(e % 60, 2); }
       commit(`${c.name}: ${k === 'own_vehicle' ? (v ? 'drove own vehicle' : 'did not drive own vehicle') : k + ' ' + (v || 'cleared')}`);
     });
     $('#app').querySelectorAll('[data-adj]').forEach(b => b.onclick = () => {
@@ -4858,7 +4861,8 @@ function viewWeekClose(qs) {
     ${C.issues.length ? `<div class="card" style="border:2px solid ${hard.length ? 'var(--bad)' : 'var(--warn)'}"><b>${hard.length ? 'Fix before closing' : 'Check these'}</b><ul style="margin:6px 0 0;padding-left:18px">${C.issues.map(x => `<li style="margin:4px 0"><a href="${x.href}"${x.href === '#trv' ? ' data-totrv="1"' : ''}>${x.t}</a>${x.del && !closed ? ` <button class="btn sm sec bad" data-delday="${x.del}">Delete this empty entry</button>` : ''}</li>`).join('')}</ul></div>` : ''}
     ${C.work.length && (!C.up || !C.home) && !closed ? `<div class="card" id="wc_trv" style="border:2px solid var(--warn);margin-top:8px"><b>Travel to and from Lafayette</b>
       <div class="help">Everyone drives up from Lafayette and back each week. ${C.travel ? `Drive up recorded for ${esc(C.workers.filter(n => !C.noUp.includes(n)).join(', ') || 'nobody')}; drive home for ${esc(C.workers.filter(n => !C.noHome.includes(n)).join(', ') || 'nobody')}.` : 'Nothing recorded yet this week.'} Untick only someone who joined late or left early (add theirs separately).</div>
-      <div class="grid" style="margin-top:6px"><div class="f"><label for="wc_th">Travel hours each way</label><input id="wc_th" inputmode="decimal" value="${esc(defaultTravelH(first.data))}"></div></div>
+      <div class="grid" style="margin-top:6px"><div class="f"><label for="wc_th">Driving each way (h)</label><input id="wc_th" inputmode="decimal" value="${esc(defaultTravelH(first.data))}"></div>
+        <div class="f"><label for="wc_tp">Packing / unpacking each way (h)</label><input id="wc_tp" inputmode="decimal" value="${esc(PACK_H)}"></div></div>
       ${['up', 'home'].filter(k => (k === 'up' ? C.noUp : C.noHome).length).map(k => { const who = k === 'up' ? C.noUp : C.noHome, wd = k === 'up' ? first : lastW, other = ymd(utc(wd.data.date) + (k === 'up' ? -1 : 1) * dayMs);
         return `<div style="border-top:1px solid var(--line);margin-top:8px;padding-top:6px" data-tr="${k}"><b>${k === 'up' ? 'Drive up' : 'Drive home'}</b>
           <div style="display:flex;flex-direction:column;gap:4px;margin:4px 0">
@@ -4870,26 +4874,27 @@ function viewWeekClose(qs) {
     <h3>Hours this week</h3>
     <div class="card" style="overflow-x:auto"><table class="tgt" style="font-size:13px"><tr><th>Name</th>${C.days.map(x => `<th>${new Date(x + 'T12:00').toLocaleDateString(undefined, { weekday: 'short' })}<br><small>${usd(x).slice(0, -3)}</small></th>`).join('')}<th>Days out</th><th>Worked</th><th>Travel</th><th>Vehicle</th><th>± h</th><th>Total</th></tr>
       ${tab.map(x => `<tr><td><b>${esc(x.n)}</b></td>${C.days.map(d => `<td>${x.pd[d] ? hrs(x.pd[d].total) + (x.pd[d].trav ? '<small> ✈</small>' : '') : ''}</td>`).join('')}<td>${x.out}${x.trdays ? ` <small>(${x.trdays} travel)</small>` : ''}</td><td>${hrs(x.worked)}</td><td>${x.trav ? hrs(x.trav) : '—'}</td><td>${x.drive ? hrs(x.drive) : '—'}</td><td>${x.adj ? hrs(x.adj) : '—'}</td><td><b>${hrs(x.total)}</b></td></tr>`).join('') || '<tr><td colspan="14" class="help">No hours this week</td></tr>'}</table>
-      <div class="help">✈ = includes travel. Days out counts work days and travel days (a drive home the next morning is its own day, e.g. for per diem). Totals are worked hours (30 min lunch off each work day) + travel + own-vehicle hour + any ± adjustments.</div></div>
+      <div class="help">✈ = includes travel (driving + packing/unpacking). Days out counts work days and travel days (a drive home the next morning is its own day, e.g. for per diem). Totals are worked hours (30 min lunch off each work day) + travel + own-vehicle hour + any ± adjustments.</div></div>
     <div class="formbar">${closed ? '<button class="btn sec" id="wc_reopen">Reopen the week</button>' : `<button class="btn${hard.length ? ' dim' : ''}" id="wc_close">✓ Close the week</button>`}<a class="btn sec" href="#/hours">Back</a></div>`;
   $('#app').querySelectorAll('[data-totrv]').forEach(a => a.onclick = ev => { ev.preventDefault(); $('#wc_trv')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
   $('#app').querySelectorAll('[data-tradd]').forEach(b => b.onclick = async () => {
-    const k = b.dataset.tradd, box = b.closest('[data-tr]'), h = num($('#wc_th').value.replace(',', '.'));
-    if (h == null || h <= 0 || h > 12) return toast('Travel hours between 0 and 12');
+    const k = b.dataset.tradd, box = b.closest('[data-tr]'), h = num($('#wc_th').value.replace(',', '.')), pk = num($('#wc_tp').value.replace(',', '.')) ?? 0;
+    if (h == null || h <= 0 || h > 12) return toast('Driving hours between 0 and 12');
+    if (pk < 0 || pk > 4) return toast('Packing hours between 0 and 4');
     const who = [...box.querySelectorAll('[data-trp]:checked')].map(x => x.value); if (!who.length) return toast('Tick who travelled');
     const how = box.querySelector(`input[name=wc_${k}]:checked`).value, wd = k === 'up' ? first : lastW;
     if (how === 'same') {   // added to the work day; anyone not ticked is left out of it
       if (wd.data.trv_dir) return toast(`${usd(wd.data.date)} already has travel: use a travel day instead`);
       const dir = k === 'up' ? 'before' : 'after';
-      wd.data = { ...wd.data, trv_dir: dir, trv_h: h, crew: (wd.data.crew || []).map(c => who.includes(c.name) ? (({ no_travel, ...x }) => x)(c) : { ...c, no_travel: 1 }) };
+      wd.data = { ...wd.data, trv_dir: dir, trv_h: h, pack_h: pk, crew: (wd.data.crew || []).map(c => who.includes(c.name) ? (({ no_travel, ...x }) => x)(c) : { ...c, no_travel: 1 }) };
       dayLog(wd, `Travel added at week close: ${h} h ${dir === 'before' ? 'driving up before work' : 'driving home after work'} (${who.join(', ')})`); await save(wd);
       toast(`Added ${h} h travel on ${usd(wd.data.date)}`);
     } else {                // its own travel day (the evening before, or the next morning)
       const date = ymd(utc(wd.data.date) + (k === 'up' ? -1 : 1) * dayMs), t = box.querySelector(`[data-trt="${k}"]`).value || (k === 'up' ? '13:00' : '08:00');
-      const e = tmin(t) + Math.round(h * 60), end = pad(Math.floor(e / 60) % 24, 2) + ':' + pad(e % 60, 2);
+      const e = tmin(t) + Math.round((h + pk) * 60), end = pad(Math.floor(e / 60) % 24, 2) + ':' + pad(e % 60, 2);
       const pl = placeForDay(wd.data), place = pl?.data.name || wd.data.where || '', from = 'Lafayette';
       const r = mk('fielddays', null, {});
-      r.data = { date, kind: k === 'up' ? 'travel_out' : 'travel_back', place, lead: me(), lead_uid: S.session?.uid || null, day_status: 'closed', started: now(), ended: now(), start_time: t, travel_h: h,
+      r.data = { date, kind: k === 'up' ? 'travel_out' : 'travel_back', place, lead: me(), lead_uid: S.session?.uid || null, day_status: 'closed', started: now(), ended: now(), start_time: t, travel_h: h, pack_h: pk,
         where: k === 'up' ? `${from} → ${place}` : `${place} → ${from}`, crew: (wd.data.crew || []).filter(c => who.includes(c.name)).map(c => ({ name: c.name, uid: c.uid || null, start: t, end, own_vehicle: false })), notes: '', _status: 'complete', _missing: [] };
       dayLog(r, `Travel day added at week close (${h} h, ${who.length} people)`); await save(r);
       toast(`Travel day added: ${usd(date)}, ${h} h`);
@@ -4964,7 +4969,7 @@ async function viewTimesheet(qs) {
   const p = new URLSearchParams(qs || ''), per = payPeriod(p.get('p') || today()), name = p.get('n') || '', pd = personDays(name, per);
   const ulid = ((await CORE.getMeta('ulids')) || {})[name] || '';
   const total = Object.values(pd).reduce((a, x) => a + x.total, 0), veh = per.days.filter(x => pd[x]?.drive).map(usd);
-  const trv = per.days.filter(x => pd[x]?.travel).map(x => { const r = live('fielddays').find(f => f.data.date === x && isTravel(f.data.kind) && (f.data.crew || []).some(c => c.name === name)); return `${usd(x)} (${esc(r?.data.where || 'travel')}, ${hrs(num(r?.data.travel_h) ?? pd[x].total)} h)`; });
+  const trv = per.days.filter(x => pd[x]?.travel).map(x => { const r = live('fielddays').find(f => f.data.date === x && isTravel(f.data.kind) && (f.data.crew || []).some(c => c.name === name)); return `${usd(x)} (${esc(r?.data.where || 'travel')}, ${hrs(pd[x].trav ?? pd[x].total)} h)`; });
   const DAYS = ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
   const week = w => { const ds = per.days.slice(w * 7, w * 7 + 7), cell = (x, f) => `<td>${pd[x] ? f(pd[x]) : ''}</td>`;
     return `<table class="ts"><tr><td class="rl">Date:</td>${ds.map(x => `<td>${pd[x] ? usd(x) : ''}</td>`).join('')}</tr>
@@ -4983,8 +4988,8 @@ async function viewTimesheet(qs) {
       ${week(0)}${week(1)}
       ${veh.length ? `<div class="tsnote">* Total includes 1 h own-vehicle travel on ${veh.join(', ')}. Lunch: 30 min unpaid each field day.</div>` : '<div class="tsnote">Lunch: 30 min unpaid each field day.</div>'}
       ${per.days.some(x => pd[x]?.adj) ? `<div class="tsnote">† Total includes time added or taken off by the PI or field director: ${per.days.filter(x => pd[x]?.adj).map(x => `${usd(x)} ${esc(pd[x].notes.join('; '))}`).join('; ')}.</div>` : ''}
-      ${trv.length ? `<div class="tsnote">Travel days (set travel time, no lunch): ${trv.join('; ')}.</div>` : ''}
-      ${per.days.some(x => pd[x]?.trav && !pd[x]?.travel) ? `<div class="tsnote">Travel included on work days (in/out times include it): ${per.days.filter(x => pd[x]?.trav && !pd[x]?.travel).map(x => `${usd(x)} ${hrs(pd[x].trav)} h ${pd[x].trv_dir === 'after' ? 'driving home after work' : 'driving up before work'}`).join('; ')}.</div>` : ''}
+      ${trv.length ? `<div class="tsnote">Travel days (driving + packing/unpacking, no lunch): ${trv.join('; ')}.</div>` : ''}
+      ${per.days.some(x => pd[x]?.trav && !pd[x]?.travel) ? `<div class="tsnote">Travel included on work days (in/out times include it): ${per.days.filter(x => pd[x]?.trav && !pd[x]?.travel).map(x => `${usd(x)} ${hrs(pd[x].trav)} h ${pd[x].trv_dir === 'after' ? 'driving home after work' : 'driving up before work'}${pd[x].pack ? ` (incl. ${hrs(pd[x].pack)} h packing)` : ''}`).join('; ')}.</div>` : ''}
       <div class="tssig"><div>Signature: <span></span></div><div>Total Hours For Payroll Period: <b>${hrs(total)}</b> <small>(${usd(per.start)} - ${usd(per.end)})</small></div></div>
       <div class="tssig"><div>Supervisor’s Signature: <span></span></div></div>
     </div>`;
@@ -5096,7 +5101,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.78';
+const APPV = '1.79';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
