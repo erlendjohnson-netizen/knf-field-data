@@ -968,13 +968,14 @@ const isSTPLevel = r => r?.tbl === 'levels' && get(r.parent)?.data.excavation_ty
 /* unit close-out requirements */
 const WALL_KINDS = ['Wall profile – North', 'Wall profile – South', 'Wall profile – East', 'Wall profile – West'];
 const MSG_STERILE = 'At least one subunit ending in two sterile levels (dig a ¼-unit window if needed)';
-const MSG_OVERVIEW = 'Overview photo of the unit', MSG_WALLS = 'Photos of two walls (wall profiles)', MSG_FLOOR = 'Photo of the unit floor';
+const MSG_OVERVIEW = 'Pre-excavation photo of the unit', MSG_WALLS = 'Photos of two walls (wall profiles)', MSG_FLOOR = 'Photo of the unit floor';
 const MSG_AZ = 'Unit orientation (0° if it was laid out to grid north)', MSG_DRAW_LIST = 'List the field drawings (at least one)';
 const DRAWING_KINDS = ['Plan view (floor)', 'North wall profile', 'South wall profile', 'East wall profile', 'West wall profile', 'Feature plan', 'Feature profile', 'Other'];
 function unitPhotoState(e) {
   const k = photosOf(e.id).map(p => p.data.kind);
   const walls = WALL_KINDS.filter(w => k.includes(w)); if (k.includes('Profile') && walls.length < 2) walls.push('Profile');
-  return { overview: k.includes('Overview'), walls, floor: k.includes('Floor (final)') || k.includes('Plan view'), drawing: k.includes('Field drawing') };
+  return { overview: k.includes('Pre-excavation') || k.includes('Overview'),   // photos taken before the rename were called “Overview”
+    walls, floor: k.includes('Floor (final)') || k.includes('Plan view'), drawing: k.includes('Field drawing') };
 }
 const suLevels = (excId, letter) => kids(excId, 'levels').filter(l => String(l.data.excavation_unit).toUpperCase() === String(letter).toUpperCase());
 /* a window's levels carry on below its parent subunit's, so they count together for "two sterile levels" */
@@ -1561,7 +1562,7 @@ function formView(rec, isNew, opts = {}) {
     soilPrev = sameEU[sameEU.length - 1] || null;
     if (!soilPrev) fields = fields.filter(f => f.k !== 'soil_change');
   }
-  const EXC_HEAD = ['excavation_type', 'excavation_name', 'seq', 'excavationid', 'transect', 'date', 'crew', '_gps', 'unit_ew', 'unit_ns', 'su_size', 'datum_corner', 'datum_desc', 'azimuth'];
+  const EXC_HEAD = ['excavation_type', 'excavation_name', 'seq', 'excavationid', 'transect', 'date', 'crew', '_gps', 'unit_ew', 'unit_ns', 'su_size', 'datum_corner', 'datum_desc', 'datum_elev', 'azimuth'];
   const headOnly = rec.tbl === 'excavations' && (isNew || rec.data.planned);
   if (headOnly) fields = fields.filter(f => EXC_HEAD.includes(f.k));
   if (rec.tbl === 'excavations' && rec.data.planned) {
@@ -2032,6 +2033,7 @@ function viewExc(e) {
       <div><span>Accuracy</span><br>${d.gps_acc_m != null ? '±' + d.gps_acc_m + ' m' : '—'}</div>
       <div><span>Final depth</span><br>${d.depthcm != null ? d.depthcm + ' cmbs' : '—'}</div><div><span>Size</span><br>${isUnit(d) ? `${subsOf(e.id).length} subunit(s), ${r2(subsOf(e.id).reduce((x, su) => x + partsArea(partsOf(su)), 0))} m²` : `${d.lengthcm ?? '?'} × ${d.widthcm ?? '?'} cm`}</div>
       <div><span>Excavators</span><br>${esc(d.crew || '—')}</div>
+      ${isUnit(d) ? `<div><span>Datum</span><br>${esc(d.datum_desc || '—')}${num(d.datum_elev) != null ? ` · <b>${esc(d.datum_elev)} m</b>` : ''}</div>` : ''}
       ${d.comments ? `<div style="grid-column:1/-1"><span>Comments</span><br>${esc(d.comments)}</div>` : ''}
     </div>
     ${e.data._status === 'draft' || d.planned ? '' : checklistHTML(e)}
@@ -2630,7 +2632,7 @@ function viewUnitCloseout(id) {
       : `No closed subunit ends in two sterile levels yet. Dig deeper in one subunit, or dig a <b>¼-unit window</b> (a smaller square inside a subunit, below its floor) until two levels in a row have no artifacts.`}</div></div>
       ${sterOk ? '' : `<div class="btns">${sterWhy ? '<button class="btn sm sec" id="sterwhy">Change the reason</button><button class="btn sm sec" id="sterclr">Remove (dig the sterile levels instead)</button>' : rows.filter(r => r.lv.length && !r.s.data.window_of).map(r => `<a class="btn sm sec" href="#/window/${id}?of=${encodeURIComponent(r.s.data.letter)}">Dig a ¼ window in ${esc(r.s.data.letter)}</a>`).join('') + '<button class="btn sm sec bad" id="sterwhy">Close without a second sterile level…</button>'}</div>`}</div>
     ${H('co-photo', 3, 'Close-out photos')}<div class="card">
-      <div style="display:flex;gap:6px;align-items:center;padding:4px 0">${tick(ph.overview)}<span style="flex:1">Overview of the unit</span>${ph.overview ? '' : photoBtn('Overview', 'Overview')}</div>
+      <div style="display:flex;gap:6px;align-items:center;padding:4px 0">${tick(ph.overview)}<span style="flex:1">Pre-excavation photo of the unit</span>${ph.overview ? '' : photoBtn('Pre-excavation', 'Pre-excavation')}</div>
       <div style="display:flex;gap:6px;align-items:center;padding:4px 0;flex-wrap:wrap">${tick(ph.walls.length >= 2)}<span style="flex:1">Two walls${ph.walls.length ? ` <span class="help">(done: ${ph.walls.map(w => esc(w.replace('Wall profile – ', ''))).join(', ')})</span>` : ''}</span>
         ${ph.walls.length >= 2 ? '' : WALL_KINDS.filter(w => !ph.walls.includes(w)).map(w => photoBtn(w, w.replace('Wall profile – ', '') + ' wall')).join('')}</div>
       <div style="display:flex;gap:6px;align-items:center;padding:4px 0">${tick(ph.floor)}<span style="flex:1">Floor of the unit</span>${ph.floor ? '' : photoBtn('Floor (final)', 'Floor')}</div>
@@ -2722,7 +2724,7 @@ function viewUnitCloseout(id) {
    Every blank field on the excavation and on its unfinished levels, the photos still needed, and the open decisions
    (last level, feature / sample boxes, bags), all on one page with one Save. What can only be done in the ground
    (more levels, a sterile window, drawings) is listed at the bottom with a link. */
-const FIX_PHOTO = { 'Photo of the STP wall (profile)': 'Wall profile', [MSG_OVERVIEW]: 'Overview', [MSG_FLOOR]: 'Floor (final)', 'Photo of the special find': 'Special find', 'Photo of the level (floor or profile)': 'Level floor' };
+const FIX_PHOTO = { 'Photo of the STP wall (profile)': 'Wall profile', [MSG_OVERVIEW]: 'Pre-excavation', [MSG_FLOOR]: 'Floor (final)', 'Photo of the special find': 'Special find', 'Photo of the level (floor or profile)': 'Level floor' };
 const munPick = box => { const g = p => box.querySelector(`[data-p="${p}"]`); if (g('hue').value === 'other') return g('txt').value.trim().toUpperCase().replace(/\s+/g, ' '); return g('hue').value && g('val').value && g('chr').value ? `${g('hue').value} ${g('val').value}/${g('chr').value}` : ''; };
 function munSyncIn(box, scope) { const o = box.querySelector('[data-p="hue"]').value === 'other'; ['val', 'chr'].forEach(p => box.querySelector(`[data-p="${p}"]`).classList.toggle('hidden', o)); box.querySelector('span')?.classList.toggle('hidden', o); box.querySelector('[data-p="txt"]').classList.toggle('hidden', !o); const h = scope.querySelector('#' + box.dataset.for); if (h) h.value = munPick(box); }
 const levelName = l => `${isUnit(get(l.parent)?.data) ? 'Subunit ' + (l.data.excavation_unit || '?') + ' · ' : ''}Level ${l.data.levelno ?? '?'}${l.data.top_cm != null || l.data.bgscm != null ? ` (${fmtCm(l.data.top_cm)}–${fmtCm(l.data.bgscm)} cmbs)` : ''}`;
@@ -3093,8 +3095,8 @@ function unitSectionHTML(e) {
   const subs = subsOf(e.id), cc = cornerChecks(e), sel = S.suSel && subs.find(s => s.data.letter === S.suSel) ? S.suSel : subs[0]?.data.letter;
   const lv = sel ? kids(e.id, 'levels').filter(l => String(l.data.excavation_unit).toUpperCase() === String(sel).toUpperCase()).sort((a, b) => a.data.levelno - b.data.levelno) : [];
   const suggestAz = cc.filter(c => c.az != null);
-  const ov = photosOf(e.id).some(p => p.data.kind === 'Overview');
-  return `${ov ? '' : `<div class="check">📷 <b>Overview photo of the unit needed</b> (required to close out). Take it under Photos below, with “Overview” picked.</div>`}
+  const ov = photosOf(e.id).some(p => ['Pre-excavation', 'Overview'].includes(p.data.kind));
+  return `${ov ? '' : `<div class="check">📷 <b>Pre-excavation photo of the unit needed</b> (required to close out). Take it before digging, under Photos below, with “Pre-excavation” picked.</div>`}
     <h3>Unit plan <span class="sp"></span><a class="btn sm" href="#/new/subunits/${e.id}">+ Add subunit / expansion</a></h3>
     <div class="card"><div id="unitplan">${subs.length ? unitPlanSVG(e, { sel }) : '<div class="empty">No subunits yet. Add the first one (+ Add subunit): it is the square next to the datum stake and gets the letter A.</div>'}</div>
     ${subs.length ? `<div class="btns">${subs.map(s => `<button class="btn sm ${s.data.letter === sel ? '' : 'sec'}" data-su="${esc(s.data.letter)}">${esc(s.data.letter)} · ${s.data.window_of ? '¼ window in ' + esc(s.data.window_of) : esc(s.data.size_label || '')}</button>`).join('')}</div>` : ''}
@@ -5245,7 +5247,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.83';
+const APPV = '1.84';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
