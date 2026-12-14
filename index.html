@@ -1878,7 +1878,8 @@ function upTarget(seg) {
     case 'new': return seg[2] ? here(seg[2]) : null;
     case 'closeout': case 'closed': case 'window': case 'fix': case 'siteclose': return here(seg[1]);
     case 'catalog': return seg[1] ? here(seg[1]) : null;
-    case 'fieldday': case 'timesheet': case 'week': case 'weekclose': case 'block': case 'places': return ['#/hours', 'Time'];
+    case 'timesheet': return canLead() ? ['#/hours', 'Time'] : ['#/hours?mine=1', 'My hours'];
+    case 'fieldday': case 'week': case 'weekclose': case 'block': case 'places': return ['#/hours', 'Time'];
     case 'blockedit': return seg[1] && seg[1] !== 'new' ? ['#/block/' + seg[1], 'Block'] : ['#/hours', 'Time'];
     default: return null;
   }
@@ -4491,6 +4492,8 @@ async function importJSON(e) {
 const LEAD_ROLES = ['PI / Co-PI', 'Field director / crew chief'];
 const canLead = () => LEAD_ROLES.includes(S.settings.role);
 const LUNCH_MIN = 30;
+// pay-period totals are rounded UP to the next half hour (87.63 → 88, 39.75 → 40, 88.5 stays); days and weeks keep exact hours
+const payRound = h => Math.ceil(+h.toFixed(4) * 2) / 2;
 const PACK_H = 0.5;   // packing / unpacking the truck, added to every drive to or from Lafayette (editable on each day)
 const packOf = day => num(day.pack_h) ?? PACK_H;   // legs recorded before packing time existed get the usual half hour; an explicit 0 means none
 const nowHM = () => { const d = new Date(); return pad(d.getHours(), 2) + ':' + pad(d.getMinutes(), 2); };
@@ -5045,9 +5048,12 @@ function viewBlock(id) {
 async function viewHours(qs) {
   setTitle('Time');
   if (!canLead() && !new URLSearchParams(qs || '').get('mine')) { $('#app').innerHTML = '<div class="check">The Time screens are for the PI and the field director. Ask them about your hours.</div>'; return; }
-  if (!canLead()) {   // crew: just their own hours
-    const per = payPeriod(today()), mine = personDays(me(), per);
-    $('#app').innerHTML = `<h2>My hours</h2><div class="help">Pay period ${usd(per.start)} – ${usd(per.end)} · pay date ${usd(ulPay(per).pay)}${ulPay(per).projected ? ' (projected)' : ''}. Ask the field director if something looks wrong.</div>
+  if (!canLead()) {   // crew: just their own hours, and their own UL timesheet to print and sign
+    const pq = new URLSearchParams(qs || '').get('p'), per = payPeriod(pq || today()), mine = personDays(me(), per), tot = Object.values(mine).reduce((a, x) => a + x.total, 0);
+    const prevP = ymd(utc(per.start) - dayMs), nextP = ymd(utc(per.end) + dayMs);
+    $('#app').innerHTML = `<h2>My hours</h2>
+      <div class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><a class="btn sm sec" href="#/hours?mine=1&p=${prevP}">‹ Earlier</a><b style="flex:1;text-align:center">${usd(per.start)} – ${usd(per.end)}<br><small class="help">${hrs(payRound(tot))} h this pay period</small></b>${per.end < today() ? `<a class="btn sm sec" href="#/hours?mine=1&p=${nextP}">Later ›</a>` : ''}</div>
+      <div class="btns"><a class="btn" href="#/timesheet?p=${per.start}&n=${encodeURIComponent(me())}">⎙ My UL timesheet (print or save as PDF to sign)</a></div><div class="help">Pay period ${usd(per.start)} – ${usd(per.end)} · pay date ${usd(ulPay(per).pay)}${ulPay(per).projected ? ' (projected)' : ''}. Ask the field director if something looks wrong.</div>
       <div class="card"><table class="tgt">${per.days.filter(x => mine[x]).map(x => `<tr><td>${usd(x)}</td><td>${ampm(mine[x].in1)}–${ampm(mine[x].out2 ?? mine[x].out1)}${mine[x].kind && isTravel(mine[x].kind) ? ' (travel)' : ''}</td><td><b>${hrs(mine[x].total)}</b>${mine[x].trav ? ` (incl. ${hrs(mine[x].trav)} h travel)` : ''}${mine[x].drive ? ' (incl. 1 h vehicle)' : ''}${mine[x].notes?.length ? ' · ' + esc(mine[x].notes.join('; ')) : ''}</td></tr>`).join('') || '<tr><td class="help">No hours yet this period</td></tr>'}</table></div>`;
     return;
   }
@@ -5077,8 +5083,8 @@ async function viewHours(qs) {
     ${blocksHTML()}
     <h3>Pay period &amp; UL timesheets</h3>
     <div class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><a class="btn sm sec" href="#/hours?p=${prev}">‹ Earlier</a><b style="flex:1;text-align:center">Pay period ${usd(per.start)} – ${usd(per.end)} · ${ulPay(per).bw}<br><small class="help">Timesheets due ${usd(ulPay(per).due)} · paid ${usd(ulPay(per).pay)}${ulPay(per).projected ? ' (projected)' : ''}</small></b><a class="btn sm sec" href="#/hours?p=${next}">Later ›</a></div>
-    <div class="card" style="overflow-x:auto"><table class="tgt"><tr><th>Name</th><th>Days</th><th>Worked</th><th>Travel</th><th>Own vehicle</th><th>Total</th><th></th></tr>
-      ${rows.map(x => `<tr><td><b>${esc(x.n)}</b>${x.open ? ' <span class="badge">day still open</span>' : ''}${live('blocks').filter(b => b.data.start <= per.end && b.data.end >= per.start && (b.data.people || []).some(p => p.name === x.n)).map(b => `<br><small class="help">${blockLine(b, x.n)}</small>`).join('')}</td><td>${x.days}</td><td>${hrs(x.worked)}</td><td>${x.trav ? hrs(x.trav) : '—'}</td><td>${x.drive ? hrs(x.drive) + ' h' : '—'}</td><td><b>${hrs(x.total)}</b></td>
+    <div class="card" style="overflow-x:auto"><table class="tgt"><tr><th>Name</th><th>Days</th><th>Worked</th><th>Travel</th><th>Own vehicle</th><th>Total <small>(rounded up to ½ h)</small></th><th></th></tr>
+      ${rows.map(x => `<tr><td><b>${esc(x.n)}</b>${x.open ? ' <span class="badge">day still open</span>' : ''}${live('blocks').filter(b => b.data.start <= per.end && b.data.end >= per.start && (b.data.people || []).some(p => p.name === x.n)).map(b => `<br><small class="help">${blockLine(b, x.n)}</small>`).join('')}</td><td>${x.days}</td><td>${hrs(x.worked)}</td><td>${x.trav ? hrs(x.trav) : '—'}</td><td>${x.drive ? hrs(x.drive) + ' h' : '—'}</td><td><b>${hrs(payRound(x.total))}</b>${Math.abs(payRound(x.total) - x.total) > 0.004 ? `<br><small class="help">${hrs(x.total)} exact</small>` : ''}</td>
         <td style="white-space:nowrap"><a class="btn sm sec" href="#/hours?p=${per.start}&person=${encodeURIComponent(x.n)}">Days</a> <a class="btn sm" href="#/timesheet?p=${per.start}&n=${encodeURIComponent(x.n)}">UL timesheet</a></td></tr>`).join('') || '<tr><td colspan="7" class="help">No field days in this pay period</td></tr>'}</table></div>
     ${rows.length && !rows.some(x => x.trav) ? '<div class="check">No travel is recorded in this pay period. If the crew drove up or home, add it on that day (Travel this day) or use <b>Close the week</b>.</div>' : ''}
     <div class="btns"><button class="btn sec" id="hr_csv">⬇ Excel / CSV of this period</button></div>
@@ -5091,15 +5097,14 @@ async function viewHours(qs) {
   $('#hr_anchor') && ($('#hr_anchor').onchange = async () => { const v = $('#hr_anchor').value; if (new Date(v + 'T12:00').getDay() !== 6) return toast('Pick a Saturday'); S.settings.pay_anchor = v; await CORE.setMeta('settings', S.settings); viewHours(qs); });
   $('#hr_csv').onclick = () => {
     const L = [['Name', 'Date', 'Day type', 'In', 'Out (lunch)', 'In', 'Out', 'Worked h', 'Travel h', 'Own vehicle h', 'Extra / less h', 'Reason', 'Total h'].join(',')];
-    for (const x of rows) { const pd = personDays(x.n, per); for (const dt of per.days) if (pd[dt]) { const h = pd[dt]; L.push([csvCell(x.n), dt, kindLabel(h.kind), ampm(h.in1), ampm(h.out1), ampm(h.in2), ampm(h.out2), hrs(h.worked), h.trav ? hrs(h.trav) : '', h.drive || '', h.adj ? hrs(h.adj) : '', csvCell((h.notes || []).join('; ')), hrs(h.total)].join(',')); } }
+    for (const x of rows) { const pd = personDays(x.n, per); L.push([csvCell(x.n), 'PAY PERIOD TOTAL', '', '', '', '', '', '', '', '', '', csvCell(`exact ${hrs(x.total)} h, rounded up to the half hour`), hrs(payRound(x.total))].join(',')); for (const dt of per.days) if (pd[dt]) { const h = pd[dt]; L.push([csvCell(x.n), dt, kindLabel(h.kind), ampm(h.in1), ampm(h.out1), ampm(h.in2), ampm(h.out2), hrs(h.worked), h.trav ? hrs(h.trav) : '', h.drive || '', h.adj ? hrs(h.adj) : '', csvCell((h.notes || []).join('; ')), hrs(h.total)].join(',')); } }
     download(new Blob(['﻿' + L.join('\r\n')], { type: 'text/csv' }), `KNF_hours_${per.start}_to_${per.end}.csv`);
   };
 }
 async function viewTimesheet(qs) {
   setTitle('UL timesheet');
-  if (!canLead()) return viewHours();
-  const p = new URLSearchParams(qs || ''), per = payPeriod(p.get('p') || today()), name = p.get('n') || '', pd = personDays(name, per);
-  const ulid = ((await CORE.getMeta('ulids')) || {})[name] || '';
+  const p = new URLSearchParams(qs || ''), per = payPeriod(p.get('p') || today()), name = canLead() ? (p.get('n') || '') : me(), pd = personDays(name, per), self = name === me();
+  const ulid = ((await CORE.getMeta('ulids')) || {})[name] || (self ? (await CORE.getMeta('my_ulid')) || '' : '');
   const total = Object.values(pd).reduce((a, x) => a + x.total, 0), veh = per.days.filter(x => pd[x]?.drive).map(usd);
   const trv = per.days.filter(x => pd[x]?.travel).map(x => { const r = live('fielddays').find(f => f.data.date === x && isTravel(f.data.kind) && (f.data.crew || []).some(c => c.name === name)); return `${usd(x)} (${esc(r?.data.where || 'travel')}, ${hrs(pd[x].trav ?? pd[x].total)} h)`; });
   const DAYS = ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
@@ -5108,9 +5113,10 @@ async function viewTimesheet(qs) {
       <tr><td class="rl">In</td>${ds.map(x => cell(x, h => t12(h.in1))).join('')}</tr><tr><td class="rl">Out</td>${ds.map(x => cell(x, h => t12(h.out1))).join('')}</tr>
       <tr><td class="rl">In</td>${ds.map(x => cell(x, h => t12(h.in2))).join('')}</tr><tr><td class="rl">Out</td>${ds.map(x => cell(x, h => t12(h.out2))).join('')}</tr>
       <tr class="tot"><td class="rl">Total:</td>${ds.map(x => cell(x, h => hrs(h.total) + (h.drive ? '*' : '') + (h.adj ? '†' : ''))).join('')}</tr></table>`; };
-  $('#app').innerHTML = `<div class="noprint"><div class="crumbs"><a href="#/hours?p=${per.start}">Time</a></div>
-      <div class="btns"><button class="btn" id="ts_print">⎙ Print / save as PDF</button><a class="btn sec" href="#/hours?p=${per.start}">Back</a></div>
-      ${ulid ? '' : '<div class="check">No ULID saved for this person. Add it on the Hours page (PI only), or write it in by hand.</div>'}
+  $('#app').innerHTML = `<div class="noprint"><div class="crumbs"><a href="#/hours?${canLead() ? '' : 'mine=1&'}p=${per.start}">${canLead() ? 'Time' : 'My hours'}</a></div>
+      <div class="btns"><button class="btn" id="ts_print">⎙ Print / save as PDF</button><a class="btn sec" href="#/hours?${canLead() ? '' : 'mine=1&'}p=${per.start}">Back</a></div>
+      ${ulid ? '' : self ? `<div class="card"><div class="f"><label for="ts_myid">Your ULID (kept only on this phone; or write it in by hand)</label><div class="qrrow"><input id="ts_myid" placeholder="C00…" autocomplete="off"><button class="btn sm" id="ts_myidb">Save</button></div></div></div>` : '<div class="check">No ULID saved for this person. Add it on the Hours page (PI only), or write it in by hand.</div>'}
+      ${self && !canLead() ? '<div class="help">Print it, or choose “Save as PDF” in the print screen, then sign it and hand it in.</div>' : ''}
       ${Object.values(pd).some(x => x.open) ? '<div class="check">A day in this period is still open: its end time may change.</div>' : ''}
       ${Object.values(pd).some(x => x.double) ? '<div class="check">This person is on two field days on the same date: the times were combined (first in, last out). Check them.</div>' : ''}
       ${live('blocks').filter(b => b.data.start <= per.end && b.data.end >= per.start && (b.data.people || []).some(p => p.name === name)).map(b => { const x = blockStats(b).find(y => y.name === name), here = x.byPer.find(y => y.per.start === per.start)?.h || 0, other = x.total - here;
@@ -5124,10 +5130,12 @@ async function viewTimesheet(qs) {
       ${per.days.some(x => pd[x]?.adj) ? `<div class="tsnote">† Total includes time added or taken off by the PI or field director: ${per.days.filter(x => pd[x]?.adj).map(x => `${usd(x)} ${esc(pd[x].notes.join('; '))}`).join('; ')}.</div>` : ''}
       ${trv.length ? `<div class="tsnote">Travel days (driving + packing/unpacking, no lunch): ${trv.join('; ')}.</div>` : ''}
       ${per.days.some(x => pd[x]?.trav && !pd[x]?.travel) ? `<div class="tsnote">Travel included on work days (in/out times include it): ${per.days.filter(x => pd[x]?.trav && !pd[x]?.travel).map(x => `${usd(x)} ${hrs(pd[x].trav)} h ${pd[x].trv_dir === 'after' ? 'driving home after work' : 'driving up before work'}${pd[x].pack ? ` (incl. ${hrs(pd[x].pack)} h packing)` : ''}`).join('; ')}.</div>` : ''}
-      <div class="tssig"><div>Signature: <span></span></div><div>Total Hours For Payroll Period: <b>${hrs(total)}</b> <small>(${usd(per.start)} - ${usd(per.end)})</small></div></div>
+      <div class="tssig"><div>Signature: <span></span></div><div>Total Hours For Payroll Period: <b>${hrs(payRound(total))}</b> <small>(${usd(per.start)} - ${usd(per.end)})</small></div></div>
+      ${Math.abs(payRound(total) - total) > 0.004 ? `<div class="tsnote">Total rounded up to the next half hour (days add up to ${hrs(total)} h).</div>` : ''}
       <div class="tssig"><div>Supervisor’s Signature: <span></span></div></div>
     </div>`;
   $('#ts_print').onclick = () => window.print();
+  $('#ts_myidb') && ($('#ts_myidb').onclick = async () => { const v = $('#ts_myid').value.trim().toUpperCase(); if (!/^C\d{8}$/.test(v)) return toast('A ULID looks like C00123456'); await CORE.setMeta('my_ulid', v); viewTimesheet(qs); });
   // on a phone the sheet keeps its letter-page layout and is shrunk to fit the screen, like a page preview (printing is full size)
   const fit = () => { const el = $('.tsheet'); if (!el) return removeEventListener('resize', fit); el.style.zoom = ''; const z = ($('#app').clientWidth - 2) / el.offsetWidth; el.style.zoom = z < 1 ? z.toFixed(3) : ''; };
   fit(); addEventListener('resize', fit);
@@ -5237,7 +5245,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.82';
+const APPV = '1.83';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
