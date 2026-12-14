@@ -4491,6 +4491,7 @@ const LEAD_ROLES = ['PI / Co-PI', 'Field director / crew chief'];
 const canLead = () => LEAD_ROLES.includes(S.settings.role);
 const LUNCH_MIN = 30;
 const PACK_H = 0.5;   // packing / unpacking the truck, added to every drive to or from Lafayette (editable on each day)
+const packOf = day => num(day.pack_h) ?? PACK_H;   // legs recorded before packing time existed get the usual half hour; an explicit 0 means none
 const nowHM = () => { const d = new Date(); return pad(d.getHours(), 2) + ':' + pad(d.getMinutes(), 2); };
 const tmin = t => { const m = /^(\d{1,2}):(\d{2})/.exec(t || ''); return m ? +m[1] * 60 + +m[2] : null; };
 const t12 = m => { if (m == null) return ''; const h = Math.floor(m / 60) % 24, mm = m % 60; return `${h % 12 || 12}${mm ? ':' + pad(mm, 2) : ''}`; };   // like the UL sheet: 8:30, 12, 6:30
@@ -4500,15 +4501,15 @@ const isTravel = k => /^travel/.test(k || '');
 const kindLabel = k => LISTS.day_kind[k] || (isTravel(k) ? 'Travel day' : 'Field day');
 function crewHours(day, c) {
   // travel to / from the field: paid the place's set travel time (no lunch), from the time they left
-  if (isTravel(day.kind) && num(day.travel_h) != null && !c.by_clock) { const s = tmin(c.start); if (s == null) return null; const tv = num(day.travel_h) + (num(day.pack_h) || 0), m = Math.round(tv * 60);
-    const adj = num(c.adj_h) || 0; return { worked: 0, trav: tv, pack: num(day.pack_h) || 0, drive: 0, adj, total: Math.max(0, tv + adj), in1: s, out1: s + m, in2: null, out2: null, travel: 1 }; }
+  if (isTravel(day.kind) && num(day.travel_h) != null && !c.by_clock) { const s = tmin(c.start); if (s == null) return null; const tv = num(day.travel_h) + packOf(day), m = Math.round(tv * 60);
+    const adj = num(c.adj_h) || 0; return { worked: 0, trav: tv, pack: packOf(day), drive: 0, adj, total: Math.max(0, tv + adj), in1: s, out1: s + m, in2: null, out2: null, travel: 1 }; }
   const s = tmin(c.start), e = tmin(c.end); if (s == null || e == null || e <= s) return null;
   const lunchAt = (s <= 11 * 60 + 30 && e >= 13 * 60) ? 12 * 60 : Math.max(s, Math.round(((s + e) / 2 - 15) / 15) * 15);
   const worked = Math.max(0, (e - s - LUNCH_MIN) / 60), drive = c.own_vehicle && !isTravel(day.kind) ? 1 : 0;
   const adj = num(c.adj_h) || 0;
   // driving up before work or home after work on the same day: the set travel time is added (in before the start, or out after the end)
-  const trv = !isTravel(day.kind) && num(day.trv_h) > 0 && day.trv_dir && !c.no_travel ? num(day.trv_h) + (num(day.pack_h) || 0) : 0, tm = Math.round(trv * 60);
-  return { worked, trav: trv, pack: trv ? num(day.pack_h) || 0 : 0, trv_dir: trv ? day.trv_dir : '', drive, adj, total: Math.max(0, worked + trv + drive + adj), in1: trv && day.trv_dir === 'before' ? s - tm : s, out1: lunchAt, in2: lunchAt + LUNCH_MIN, out2: trv && day.trv_dir === 'after' ? e + tm : e };
+  const trv = !isTravel(day.kind) && num(day.trv_h) > 0 && day.trv_dir && !c.no_travel ? num(day.trv_h) + packOf(day) : 0, tm = Math.round(trv * 60);
+  return { worked, trav: trv, pack: trv ? packOf(day) : 0, trv_dir: trv ? day.trv_dir : '', drive, adj, total: Math.max(0, worked + trv + drive + adj), in1: trv && day.trv_dir === 'before' ? s - tm : s, out1: lunchAt, in2: lunchAt + LUNCH_MIN, out2: trv && day.trv_dir === 'after' ? e + tm : e };
 }
 const openDays = () => live('fielddays').filter(r => r.data.day_status === 'open').sort((a, b) => (a.data.date < b.data.date ? 1 : -1));
 const todayOpenDay = () => openDays().find(r => r.data.date === today()) || null;
@@ -4698,7 +4699,7 @@ function viewFieldDay(id, qs) {
   const tot = crew.reduce((a, c) => a + (crewHours(d, c)?.total || 0), 0);
   $('#app').innerHTML = `<div class="crumbs"><a href="#/hours">Time</a></div>
     <h2>${esc(kindLabel(d.kind))} · ${esc(d.date)} <span class="badge${open ? '' : ' pos'}">${open ? 'open' : 'closed'}</span></h2>
-    <div class="help">Lead <b>${esc(d.lead)}</b>${d.where ? ' · ' + esc(d.where) : ''} ${isTravel(d.kind) && d.travel_h != null ? ` · travel: <b>${hrs(num(d.travel_h) + (num(d.pack_h) || 0))} h</b> each (${hrs(num(d.travel_h))} h driving${num(d.pack_h) ? ` + ${hrs(num(d.pack_h))} h packing` : ''}; no lunch, no own-vehicle hour)` : isTravel(d.kind) ? ' · lunch 30 min deducted · travel day: no own-vehicle hour' : ' · lunch 30 min deducted'}</div>
+    <div class="help">Lead <b>${esc(d.lead)}</b>${d.where ? ' · ' + esc(d.where) : ''} ${isTravel(d.kind) && d.travel_h != null ? ` · travel: <b>${hrs(num(d.travel_h) + packOf(d))} h</b> each (${hrs(num(d.travel_h))} h driving${packOf(d) ? ` + ${hrs(packOf(d))} h packing` : ''}; no lunch, no own-vehicle hour)` : isTravel(d.kind) ? ' · lunch 30 min deducted · travel day: no own-vehicle hour' : ' · lunch 30 min deducted'}</div>
     ${ed && open && d.lead !== me() ? `<div class="btns"><button class="btn sm sec" id="fd_lead">I’m taking over as lead</button></div>` : ''}
     <div class="card" style="margin-top:8px;overflow-x:auto"><table class="tgt fdtab"><tr><th>Name</th><th>Start</th><th>End</th><th>Own vehicle</th><th>Hours</th>${ed ? '<th></th>' : ''}</tr>
       ${crew.map((c, i) => { const h = crewHours(d, c), ix = (d.crew || []).indexOf(c); return `<tr data-i="${ix}"><td><b>${esc(c.name)}</b></td>
@@ -4712,7 +4713,7 @@ function viewFieldDay(id, qs) {
     ${!isTravel(d.kind) ? `<div class="card" style="margin-top:8px"><b>Travel this day</b>
       <div class="grid" style="margin-top:4px"><div class="f w2"><label for="fd_trd">Drove to or from the field today?</label><select id="fd_trd" ${ed ? '' : 'disabled'}><option value="">No travel</option><option value="before" ${d.trv_dir === 'before' ? 'selected' : ''}>Drove up before work (start time moves earlier)</option><option value="after" ${d.trv_dir === 'after' ? 'selected' : ''}>Drove home after work (end time moves later)</option></select></div>
         <div class="f"><label for="fd_trh">Driving (h)</label><input id="fd_trh" inputmode="decimal" value="${esc(d.trv_h ?? defaultTravelH(d))}" ${ed ? '' : 'disabled'}></div>
-        <div class="f"><label for="fd_trp">Packing / unpacking (h)</label><input id="fd_trp" inputmode="decimal" value="${esc(d.trv_dir ? (d.pack_h ?? 0) : PACK_H)}" ${ed ? '' : 'disabled'}></div></div>
+        <div class="f"><label for="fd_trp">Packing / unpacking (h)</label><input id="fd_trp" inputmode="decimal" value="${esc(d.trv_dir ? packOf(d) : PACK_H)}" ${ed ? '' : 'disabled'}></div></div>
       <div class="help">Driving plus ${hrs(PACK_H)} h packing or unpacking the truck (the usual allowance each way), added to everyone on the crew, with no lunch taken off. Someone who didn’t ride with the crew: untick them here.${d.trv_dir ? '' : ' Use a separate travel day instead if no fieldwork was done that day.'}</div>
       ${d.trv_dir && ed ? `<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:4px">${(d.crew || []).map((c, i) => `<label style="display:flex;gap:4px;align-items:center"><input type="checkbox" data-trvc="${i}" ${c.no_travel ? '' : 'checked'} style="width:20px;height:20px;min-height:0">${esc(c.name)}</label>`).join('')}</div>` : ''}</div>` : ''}
     <div class="card" style="margin-top:8px"><div class="f"><label for="fd_notes">Notes</label><textarea id="fd_notes" rows="2" ${ed ? '' : 'disabled'}>${esc(d.notes || '')}</textarea></div></div>
@@ -4733,7 +4734,7 @@ function viewFieldDay(id, qs) {
   if (ed) {
     $('#app').querySelectorAll('.fdtab [data-k]').forEach(inp => inp.onchange = () => {
       const c = d.crew[+inp.closest('tr').dataset.i], k = inp.dataset.k, v = inp.type === 'checkbox' ? inp.checked : inp.value;
-      c[k] = v; if (k === 'start' && isTravel(d.kind) && d.travel_h != null && tmin(v) != null) { const e = tmin(v) + Math.round((num(d.travel_h) + (num(d.pack_h) || 0)) * 60); c.end = pad(Math.floor(e / 60) % 24, 2) + ':' + pad(e % 60, 2); }
+      c[k] = v; if (k === 'start' && isTravel(d.kind) && d.travel_h != null && tmin(v) != null) { const e = tmin(v) + Math.round((num(d.travel_h) + packOf(d)) * 60); c.end = pad(Math.floor(e / 60) % 24, 2) + ':' + pad(e % 60, 2); }
       commit(`${c.name}: ${k === 'own_vehicle' ? (v ? 'drove own vehicle' : 'did not drive own vehicle') : k + ' ' + (v || 'cleared')}`);
     });
     $('#app').querySelectorAll('[data-adj]').forEach(b => b.onclick = () => {
@@ -4873,9 +4874,35 @@ function viewWeekClose(qs) {
     </div>` : ''}
     <h3>Hours this week</h3>
     <div class="card" style="overflow-x:auto"><table class="tgt" style="font-size:13px"><tr><th>Name</th>${C.days.map(x => `<th>${new Date(x + 'T12:00').toLocaleDateString(undefined, { weekday: 'short' })}<br><small>${usd(x).slice(0, -3)}</small></th>`).join('')}<th>Days out</th><th>Worked</th><th>Travel</th><th>Vehicle</th><th>± h</th><th>Total</th></tr>
-      ${tab.map(x => `<tr><td><b>${esc(x.n)}</b></td>${C.days.map(d => `<td>${x.pd[d] ? hrs(x.pd[d].total) + (x.pd[d].trav ? '<small> ✈</small>' : '') : ''}</td>`).join('')}<td>${x.out}${x.trdays ? ` <small>(${x.trdays} travel)</small>` : ''}</td><td>${hrs(x.worked)}</td><td>${x.trav ? hrs(x.trav) : '—'}</td><td>${x.drive ? hrs(x.drive) : '—'}</td><td>${x.adj ? hrs(x.adj) : '—'}</td><td><b>${hrs(x.total)}</b></td></tr>`).join('') || '<tr><td colspan="14" class="help">No hours this week</td></tr>'}</table>
-      <div class="help">✈ = includes travel (driving + packing/unpacking). Days out counts work days and travel days (a drive home the next morning is its own day, e.g. for per diem). Totals are worked hours (30 min lunch off each work day) + travel + own-vehicle hour + any ± adjustments.</div></div>
+      ${tab.map(x => `<tr><td><b>${esc(x.n)}</b></td>${C.days.map(d => `<td>${x.pd[d] ? hrs(x.pd[d].total) + (x.pd[d].trav ? '<small> ✈</small>' : '') : ''}</td>`).join('')}<td>${x.out}${x.trdays ? ` <small>(${x.trdays} travel)</small>` : ''}</td><td>${hrs(x.worked)}</td><td>${x.trav ? hrs(x.trav) : '—'}</td><td>${x.drive ? hrs(x.drive) : '—'}</td><td>${x.adj ? (x.adj > 0 ? '+' : '') + hrs(x.adj) : '—'}</td><td>${closed ? `<b>${hrs(x.total)}</b>` : `<button class="btn sm sec" data-wadj="${esc(x.n)}" title="Add or subtract hours"><b>${hrs(x.total)}</b> ±</button>`}</td></tr>`).join('') || '<tr><td colspan="14" class="help">No hours this week</td></tr>'}</table>
+      ${closed ? '' : '<div class="help">Tap a total to add or subtract hours for that person (with a reason). It goes on the UL timesheet as an adjustment.</div>'}<div class="help">✈ = includes travel (driving + packing/unpacking). Days out counts work days and travel days (a drive home the next morning is its own day, e.g. for per diem). Totals are worked hours (30 min lunch off each work day) + travel + own-vehicle hour + any ± adjustments.</div></div>
     <div class="formbar">${closed ? '<button class="btn sec" id="wc_reopen">Reopen the week</button>' : `<button class="btn${hard.length ? ' dim' : ''}" id="wc_close">✓ Close the week</button>`}<a class="btn sec" href="#/hours">Back</a></div>`;
+  $('#app').querySelectorAll('[data-wadj]').forEach(b => b.onclick = () => {
+    const x = tab.find(t => t.n === b.dataset.wadj); if (!x) return;
+    const ds = C.days.filter(d => x.pd[d]), pick = ds.filter(d => !x.pd[d].travel).pop() || ds[ds.length - 1];
+    const m = document.createElement('div'); m.className = 'modal';
+    m.innerHTML = `<div class="card" style="max-width:460px"><b style="font-size:17px">Add or subtract hours · ${esc(x.n)}</b>
+      <div class="help" style="margin:4px 0 8px">Now <b>${hrs(x.total)} h</b> this week. Hours in decimals (0.5 = 30 min). The change is put on one day of the week and shows on the UL timesheet with the reason.</div>
+      <div class="grid"><div class="f"><label for="wa_h">Hours (+ or −)</label><input id="wa_h" inputmode="decimal" placeholder="e.g. 1 or -0.5"></div>
+        <div class="f"><label for="wa_d">On</label><select id="wa_d">${ds.map(d => `<option value="${d}" ${d === pick ? 'selected' : ''}>${new Date(d + 'T12:00').toLocaleDateString(undefined, { weekday: 'short' })} ${usd(d)}</option>`).join('')}</select></div>
+        <div class="f w3"><label for="wa_n">Reason</label><input id="wa_n" placeholder="e.g. packing and unpacking the truck"></div></div>
+      ${x.total < 39.995 ? `<div class="btns"><button class="btn sm sec" id="wa_40">Make it 40 h (+${hrs(+(40 - x.total).toFixed(2))})</button></div>` : ''}
+      <div class="help" id="wa_now"></div>
+      <div class="btns" style="justify-content:flex-end"><button class="btn sec" data-v="0">Cancel</button><button class="btn" data-v="1">Save</button></div></div>`;
+    document.body.append(m);
+    const show = () => { const h = num(String($('#wa_h', m).value).replace(',', '.').replace('−', '-')); $('#wa_now', m).textContent = h ? `New total: ${hrs(x.total + h)} h` : ''; };
+    $('#wa_h', m).oninput = show;
+    $('#wa_40', m) && ($('#wa_40', m).onclick = () => { $('#wa_h', m).value = +(40 - x.total).toFixed(2); if (!$('#wa_n', m).value) $('#wa_n', m).value = 'packing and unpacking, equipment'; show(); });
+    m.onclick = async ev => { const v = ev.target.dataset.v; if (v == null) return; if (v === '0') return m.remove();
+      const h = num(String($('#wa_h', m).value).replace(',', '.').replace('−', '-')), why = $('#wa_n', m).value.trim(), d = $('#wa_d', m).value;
+      if (h == null || Math.abs(h) < 0.01 || Math.abs(h) > 12) return toast('Hours between -12 and 12, not 0');
+      if (!why) return toast('Give a reason');
+      const r = live('fielddays').filter(f => f.data.date === d).find(f => (f.data.crew || []).some(c => c.name === x.n && crewHours(f.data, c))); if (!r) return toast('No entry for that day');
+      const c = r.data.crew.find(c => c.name === x.n && crewHours(r.data, c));
+      const had = num(c.adj_h); c.adj_h = +((had || 0) + h).toFixed(2); c.adj_note = had ? `${c.adj_note || ''} (${had > 0 ? '+' : ''}${had}); ${why} (${h > 0 ? '+' : ''}${h})` : why;
+      if (!c.adj_h) { delete c.adj_h; delete c.adj_note; }
+      dayLog(r, `${x.n}: ${h > 0 ? '+' : ''}${h} h (${why}) at week close`); await save(r); m.remove(); toast(`${x.n}: ${hrs(x.total + h)} h this week`); viewWeekClose(qs); };
+  });
   $('#app').querySelectorAll('[data-totrv]').forEach(a => a.onclick = ev => { ev.preventDefault(); $('#wc_trv')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
   $('#app').querySelectorAll('[data-tradd]').forEach(b => b.onclick = async () => {
     const k = b.dataset.tradd, box = b.closest('[data-tr]'), h = num($('#wc_th').value.replace(',', '.')), pk = num($('#wc_tp').value.replace(',', '.')) ?? 0;
@@ -5101,7 +5128,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.79';
+const APPV = '1.80';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
