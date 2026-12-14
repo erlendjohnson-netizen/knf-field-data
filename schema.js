@@ -537,6 +537,13 @@ TABLES.weekplans = {
   title: r => `Week of ${r.week_start || '?'}${r.place ? ' · ' + r.place : ''}`,
   fields: [{ k: 'week_start', l: 'Week starting (Monday)', t: 'date', req: 1 }, { k: 'place', l: 'Place', t: 'text' }, { k: 'notes', l: 'Notes', t: 'area', w: 3 }],
 };
+/* Work block: a stretch of field days with travel at each end (e.g. 9 field days + 2 travel days ≈ 80 h),
+   with a target number of hours for each person. It can run across two UL pay periods. */
+TABLES.blocks = {
+  label: 'Work block', plural: 'Work blocks', parent: null, mode: 'hours', legacy: null,
+  title: r => { const f = d => d ? `${+d.slice(5, 7)}/${+d.slice(8, 10)}` : '?'; return r.name || `Block ${f(r.start)} – ${f(r.end)}`; },
+  fields: [{ k: 'name', l: 'Name', t: 'text' }, { k: 'start', l: 'First day (travel up)', t: 'date', req: 1 }, { k: 'end', l: 'Last day (travel home)', t: 'date', req: 1 }, { k: 'place', l: 'Place', t: 'text' }, { k: 'notes', l: 'Notes', t: 'area', w: 3 }],
+};
 LISTS.day_kind = { field: 'Field day', travel_out: 'Travel to the field', travel_back: 'Travel home', off: 'Day off' };
 LISTS.quad = ['Unknown (find later)'];
 const DISTRICT_CODE = { 'Kisatchie RD': ['KRD', 1], 'Caney RD': ['CRD', 2], 'Vernon Unit': ['VU', 3], 'Evangeline Unit': ['EVU', 4], 'Catahoula RD': ['CAT', 5], 'Winn RD': ['WRD', 6], 'Other': ['OTH', 9] };
