@@ -133,6 +133,7 @@ const TABLES = {
       { k: 'su_size', l: 'Split into subunits of', t: 'select', o: 'su_size', virtual: 1, newOnly: 1, show: r => isUnit(r), help: 'The subunits are laid out and lettered for you (A at the datum). Expansions can be added later on the unit page.' },
       { k: 'datum_corner', l: 'Datum stake is at the unit’s', t: 'select', o: 'datum_corner', virtual: 1, newOnly: 1, show: r => isUnit(r) },
       { k: 'datum_desc', l: 'Datum stake (description)', t: 'text', w: 2, ph: 'Wooden stake at SW corner of A', show: r => isUnit(r) },
+      { k: 'datum_ht_cm', l: 'Datum height above ground (cm)', t: 'num', show: r => isUnit(r), help: 'How far the top of the datum stake (or the string line) is above the ground surface at the stake.' },
       { k: 'datum_elev', l: 'Datum elevation (m)', t: 'num', show: r => isUnit(r), help: 'Height of the top of the datum stake: from the RTK (m above sea level) or measured from the site datum. Say which in the stake description.' },
       { k: 'azimuth', l: 'Unit orientation (° the unit’s north wall faces)', t: 'num', show: r => isUnit(r), help: 'Which way the unit is turned. 0 = walls run straight N–S and E–W. If the unit was laid out turned, enter the compass bearing its “north” wall faces (e.g. 15). The app uses it to draw the unit and its subunits in the right place on the maps. Not sure? Leave 0 and shoot a corner with the GPS on the unit page: the app works it out.' },
       { k: 'positive', l: 'Positive?', t: 'bool' },
