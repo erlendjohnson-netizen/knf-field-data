@@ -4841,12 +4841,24 @@ function weekCheck(ws) {
   const work = real.filter(r => !isTravel(r.data.kind));
   // who has a drive up / drive home recorded this week (on a travel day, or added to a work day)
   const workers = [...new Set(work.flatMap(r => (r.data.crew || []).filter(c => crewHours(r.data, c)).map(c => c.name)))];
-  const has = (dir, kind) => new Set(real.flatMap(r => (r.data.crew || []).filter(c => { const h = crewHours(r.data, c); return h && (r.data.kind === kind || (h.trav && h.trv_dir === dir)); }).map(c => c.name)));
+  // a travel day just before or after the week (e.g. driving up on the Sunday before) still counts as that week's drive
+  const edge = live('fielddays').filter(r => isTravel(r.data.kind) && (r.data.date === ymd(utc(ws) - dayMs) || r.data.date === ymd(utc(ws) + 7 * dayMs)) && (r.data.crew || []).some(c => crewHours(r.data, c)));
+  const has = (dir, kind) => new Set([...real, ...edge].flatMap(r => (r.data.crew || []).filter(c => { const h = crewHours(r.data, c); return h && (r.data.kind === kind || (h.trav && h.trv_dir === dir)); }).map(c => c.name)));
   const upSet = has('before', 'travel_out'), homeSet = has('after', 'travel_back');
-  const noUp = workers.filter(n => !upSet.has(n)), noHome = workers.filter(n => !homeSet.has(n));
+  // inside a work block the drive up is at the block's start and the drive home at its end, which can be in other weeks
+  const wEnd = ymd(utc(ws) + 6 * dayMs), blockOf = n => live('blocks').find(b => b.data.start <= wEnd && b.data.end >= ws && (b.data.people || []).some(p => p.name === n));
+  const noUp = workers.filter(n => { const b = blockOf(n); if (b && b.data.start < ymd(utc(ws) - dayMs)) return false; return !upSet.has(n); });
+  const onDay = (d, n, f) => live('fielddays').some(r => r.data.date === d && (r.data.crew || []).some(c => c.name === n && (() => { const h = crewHours(r.data, c); return h && f(r, h); })()));
+  const noHome = workers.filter(n => { const b = blockOf(n); if (!b) return !homeSet.has(n);
+    const bd = [...blockDays(b), ymd(utc(b.data.end) + dayMs)];
+    if (bd.some(d => onDay(d, n, (r, h) => r.data.kind === 'travel_back' || (h.trav && h.trv_dir === 'after')))) return false;   // drove home some time in the block
+    const last = bd.filter(d => onDay(d, n, () => true)).pop();
+    if (b.data.end >= today() || (last && last > wEnd)) return false;   // block still going, or they kept working after this week
+    return true; });   // block over and their last day was this week: their drive home is missing
+  const blocks = [...new Set(workers.map(blockOf).filter(Boolean))];
   if (noUp.length) issues.push({ t: `No drive up from Lafayette recorded for ${noUp.map(esc).join(', ')}`, href: '#trv' });
   if (noHome.length) issues.push({ t: `No drive home to Lafayette recorded for ${noHome.map(esc).join(', ')}`, href: '#trv' });
-  return { days, fds, real, issues, travel, up: !noUp.length, home: !noHome.length, noUp, noHome, workers, work };
+  return { days, fds, real, issues, travel, up: !noUp.length, home: !noHome.length, noUp, noHome, workers, work, edge, blocks };
 }
 function viewWeekClose(qs) {
   if (!canLead()) return viewHours();
@@ -4873,6 +4885,8 @@ function viewWeekClose(qs) {
           <div style="display:flex;flex-wrap:wrap;gap:10px">${who.map(n => `<label style="display:flex;gap:4px;align-items:center"><input type="checkbox" data-trp="${k}" value="${esc(n)}" checked style="width:20px;height:20px;min-height:0">${esc(n)}</label>`).join('')}</div>
           <div class="btns"><button class="btn sm" data-tradd="${k}">+ Add the ${k === 'up' ? 'drive up' : 'drive home'}</button></div></div>`; }).join('')}
     </div>` : ''}
+    ${C.blocks.map(b => `<div class="help">Part of <a href="#/block/${b.id}">${esc(TABLES.blocks.title(b.data))}</a> (${usd(b.data.start)} – ${usd(b.data.end)}): the drive up is checked in the week of ${usd(b.data.start)} and the drive home in the week of ${usd(b.data.end)}.</div>`).join('')}
+    ${C.edge.length ? `<div class="help">Also counted for this week’s travel: ${C.edge.map(r => `${esc(kindLabel(r.data.kind).toLowerCase())} on ${new Date(r.data.date + 'T12:00').toLocaleDateString(undefined, { weekday: 'short' })} ${usd(r.data.date)}`).join(', ')} (it falls in the neighbouring week; its hours count there and in its own pay period).</div>` : ''}
     <h3>Hours this week</h3>
     <div class="card" style="overflow-x:auto"><table class="tgt" style="font-size:13px"><tr><th>Name</th>${C.days.map(x => `<th>${new Date(x + 'T12:00').toLocaleDateString(undefined, { weekday: 'short' })}<br><small>${usd(x).slice(0, -3)}</small></th>`).join('')}<th>Days out</th><th>Worked</th><th>Travel</th><th>Vehicle</th><th>± h</th><th>Total</th></tr>
       ${tab.map(x => `<tr><td><b>${esc(x.n)}</b></td>${C.days.map(d => `<td>${x.pd[d] ? hrs(x.pd[d].total) + (x.pd[d].trav ? '<small> ✈</small>' : '') : ''}</td>`).join('')}<td>${x.out}${x.trdays ? ` <small>(${x.trdays} travel)</small>` : ''}</td><td>${hrs(x.worked)}</td><td>${x.trav ? hrs(x.trav) : '—'}</td><td>${x.drive ? hrs(x.drive) : '—'}</td><td>${x.adj ? (x.adj > 0 ? '+' : '') + hrs(x.adj) : '—'}</td><td>${closed ? `<b>${hrs(x.total)}</b>` : `<button class="btn sm sec" data-wadj="${esc(x.n)}" title="Add or subtract hours"><b>${hrs(x.total)}</b> ±</button>`}</td></tr>`).join('') || '<tr><td colspan="14" class="help">No hours this week</td></tr>'}</table>
@@ -4894,6 +4908,7 @@ function viewWeekClose(qs) {
       toast(`Added ${h} h travel on ${usd(wd.data.date)}`);
     } else {                // its own travel day (the evening before, or the next morning)
       const date = ymd(utc(wd.data.date) + (k === 'up' ? -1 : 1) * dayMs), t = box.querySelector(`[data-trt="${k}"]`).value || (k === 'up' ? '13:00' : '08:00');
+      if (weekClosed(date)) return toast(`${usd(date)} is in a closed week: reopen that week first`);
       const e = tmin(t) + Math.round((h + pk) * 60), end = pad(Math.floor(e / 60) % 24, 2) + ':' + pad(e % 60, 2);
       const pl = placeForDay(wd.data), place = pl?.data.name || wd.data.where || '', from = 'Lafayette';
       const r = mk('fielddays', null, {});
@@ -4932,7 +4947,7 @@ function adjModal(name, days, pd, total, target, onDone) {
   m.innerHTML = `<div class="card" style="max-width:460px"><b style="font-size:17px">Add or subtract hours · ${esc(name)}</b>
     <div class="help" style="margin:4px 0 8px">Now <b>${hrs(total)} h</b>${target ? ` (target ${hrs(target)} h)` : ''}. Hours in decimals (0.5 = 30 min). The change goes on one day and shows on the UL timesheet with the reason.</div>
     <div class="grid"><div class="f"><label for="wa_h">Hours (+ or −)</label><input id="wa_h" inputmode="decimal" placeholder="e.g. 1 or -0.5"></div>
-      <div class="f"><label for="wa_d">On</label><select id="wa_d">${ds.map(d => `<option value="${d}" ${d === pick ? 'selected' : ''}>${new Date(d + 'T12:00').toLocaleDateString(undefined, { weekday: 'short' })} ${usd(d)}</option>`).join('')}</select></div>
+      <div class="f"><label for="wa_d">On</label><select id="wa_d">${ds.map(d => `<option value="${d}" ${d === pick ? 'selected' : ''}>${new Date(d + 'T12:00').toLocaleDateString(undefined, { weekday: 'short' })} ${usd(d)}${new Set(ds.map(x => payPeriod(x).start)).size > 1 ? ` · pay period ${usd(payPeriod(d).start).slice(0, -3)}–${usd(payPeriod(d).end).slice(0, -3)}` : ''}</option>`).join('')}</select></div>
       <div class="f w3"><label for="wa_n">Reason</label><input id="wa_n" placeholder="e.g. packing and unpacking the truck"></div></div>
     ${target && Math.abs(gap) >= 0.01 ? `<div class="btns"><button class="btn sm sec" id="wa_t">Make it ${hrs(target)} h (${gap > 0 ? '+' : ''}${hrs(gap)})</button></div>` : ''}
     <div class="help" id="wa_now"></div>
@@ -5222,7 +5237,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.81';
+const APPV = '1.82';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
