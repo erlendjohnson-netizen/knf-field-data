@@ -419,7 +419,7 @@ async function runSync(manual) {
     const r = await CORE.sync();
     S.syncErr = null;
     if (r && !r.skipped && !REG.list.length) await loadRegistry(true);
-    if (r && !r.skipped) { await reload(); if (r.pulled) await migrateCodes(); refreshProfile(); if (manual) toast(`Synced: ${r.pushed} up, ${r.pulled} down`); if (r.pulled) render(); }
+    if (r && !r.skipped) { await reload(); if (r.pulled) await migrateCodes(); if (r.pulled) await ensureBagLetter().catch(() => { }); refreshProfile(); if (manual) toast(`Synced: ${r.pushed} up, ${r.pulled} down`); if (r.pulled) render(); }
   } catch (e) { S.syncErr = e.message; plog('sync', e.message); if (manual) toast(e.message); }
   S.syncing = false; S.lastSync = await CORE.getMeta('last_sync'); S.session = await CORE.getMeta('session'); updatePill();
   if (location.hash.startsWith('#/data')) render();
@@ -1444,6 +1444,32 @@ function photoModal(p, u, redraw) {
 }
 
 /* defaults for new records */
+/* ---- bag numbers: this device's letter + a running number per site (G-1, G-2…). The letter is registered on the
+   server (a "devices" record), so two phones or tablets can never give out the same bag number, even offline. ---- */
+const BAG_LETTERS = 'ABCDEFGHJKLMNPRSTUVWXYZ';   // no I or O (they look like 1 and 0)
+async function ensureBagLetter() {
+  if (!S.device) return null;
+  const mine = await siteUUID('device:' + S.device.id), myRec = get(mine), others = live('devices').filter(d => d.id !== mine && d.data.letter);
+  let L = S.device.letter || myRec?.data.letter || null;
+  // two devices picked the same letter while offline: the one registered first keeps it, the other picks again
+  if (L && others.some(d => d.data.letter === L && (!myRec || (d.created_at || '') < (myRec.created_at || '')))) { const was = L; L = null; setTimeout(() => toast(`Bag letter ${was} is already used by another tablet: this one now uses a new letter`), 500); }
+  if (!L) { const taken = new Set(others.map(d => d.data.letter));
+    const cand = [...String(S.device.name || '').replace(/[^A-Za-z]/g, ''), ...String(me()).split(/[ ,]+/).map(w => w[0] || ''), ...BAG_LETTERS].map(c => c.toUpperCase()).filter(c => BAG_LETTERS.includes(c));
+    L = cand.find(c => !taken.has(c)) || BAG_LETTERS.split('').flatMap(a => BAG_LETTERS.split('').map(b => a + b)).find(c => !taken.has(c)); }
+  if (S.device.letter !== L) { S.device = { ...S.device, letter: L }; await CORE.setMeta('device', S.device); }
+  if (!myRec || myRec.data.letter !== L || (myRec.data.name || '') !== (S.device.name || '')) {
+    const r = myRec || Object.assign(mk('devices', null, {}), { id: mine });
+    r.data = { ...(r.data || {}), dev_id: S.device.id, letter: L, name: S.device.name || '', kind: S.device.kind, user: me(), _status: 'complete', _missing: [] }; await save(r);
+  }
+  return L;
+}
+function nextBagNo(siteId) {
+  // until this device's letter has reached the server (first sync), its unique 4-character code is used instead
+  const reg = S.device && [...S.recs.values()].find(r => r.tbl === 'devices' && r.data.dev_id === S.device.id && !r.deleted);
+  const L = S.device?.letter && reg && !reg.dirty && reg.data.letter === S.device.letter ? S.device.letter : (S.device?.id || 'X'), re = new RegExp(`^${L}-(\\d+)$`);
+  const n = live('bags').filter(r => r.site === siteId).reduce((m, r) => { const x = re.exec(String(r.data.bag_no ?? '')); return x ? Math.max(m, +x[1]) : m; }, 0);
+  return `${L}-${n + 1}`;
+}
 function defaults(tbl, parentId) {
   const p = parentId ? get(parentId) : null, siteId = p ? (p.tbl === 'sites' ? p.id : p.site) : null;
   const d = {};
@@ -1477,7 +1503,7 @@ function defaults(tbl, parentId) {
     if (last) { const src = lastSame || last; d.excavation_method = last.data.excavation_method; d.screen = last.data.screen; d.soil_texture = src.data.soil_texture; d.munsell = src.data.munsell; d.munsell2 = src.data.munsell2; }
     else { const exc = p; d.excavation_method = exc?.data.excavation_type === 'STP' ? 'Shovel' : 'Shovel/Trowel'; d.screen = '1/4 in'; }
   }
-  if (tbl === 'bags') { d.bag_no = nextNum(live('bags').filter(r => r.site === siteId), 'bag_no'); d.date = today(); d.contents = 'Prehistoric artifacts'; }
+  if (tbl === 'bags') { d.bag_no = nextBagNo(siteId); d.date = today(); d.contents = 'Prehistoric artifacts'; }
   if (tbl === 'surffeatures') { const sibs = live('surffeatures').filter(r => r.site === siteId).sort((a, b) => a.created_at > b.created_at ? 1 : -1), last = sibs[sibs.length - 1]; d.sf_no = nextNum(sibs, 'sf_no'); d.shape = last?.data.shape || 'Outline (closed area)'; if (last) { d.sf_type = last.data.sf_type; d.material = last.data.material; } }
   if (tbl === 'features') { d.featurnumbersite = nextNum(live('features').filter(r => r.site === siteId), 'featurnumbersite'); }
   if (tbl === 'samples') { d.sample_type = S._newSample || 'Radiocarbon (AMS)'; d.sample_number = nextNum(live('samples').filter(r => r.site === siteId), 'sample_number'); }
@@ -2203,7 +2229,7 @@ async function viewSettings() {
     <form id="sf" class="card grid">
       <div class="f w2"><label>Your name (recorder / lab tech)</label><input id="s_name" value="${esc(s.name)}" placeholder="First Last"></div>
       <div class="f"><label>Your role</label><div class="ro">${esc(s.role || '—')}</div></div>
-      <div class="f w2"><label for="s_devname">This phone / tablet’s name</label><input id="s_devname" value="${esc(S.device?.name || '')}" placeholder="e.g. Tablet 1, Donny’s phone"><div class="help">Saved with every record entered here (${esc(S.device ? S.device.kind + ' ' + S.device.id : '')}), so the nightly duplicate check can tell devices apart.</div></div>
+      <div class="f w2"><label for="s_devname">This phone / tablet’s name</label><input id="s_devname" value="${esc(S.device?.name || '')}" placeholder="e.g. Tablet 1, Donny’s phone"><div class="help">Saved with every record entered here (${esc(S.device ? S.device.kind + ' ' + S.device.id : '')}), so the nightly duplicate check can tell devices apart.${S.device?.letter ? ` Bag numbers from this device: <b>${esc(S.device.letter)}-1, ${esc(S.device.letter)}-2…</b>` : ''}</div></div>
       <div class="f"><label>Default level thickness (cm)</label><input id="s_level_cm" inputmode="numeric" value="${esc(s.level_cm)}"></div>
       <div class="f"><label>GPS averaging (seconds)</label><input id="s_gps_secs" inputmode="numeric" value="${esc(s.gps_secs)}"></div>
       <div class="f"><label>“Wait for a fix” gives up after (minutes)</label><input id="s_gps_wait_min" inputmode="numeric" value="${esc(s.gps_wait_min ?? 15)}"></div>
@@ -2254,7 +2280,7 @@ async function viewSettings() {
     e.preventDefault();
     for (const k of Object.keys(DEF)) { const el = $('#s_' + k); if (el) s[k] = el.value.trim(); }
     if (!s.name) { toast('Your name is needed'); return; }
-    const dn = $('#s_devname')?.value.trim() || ''; if (S.device && dn !== (S.device.name || '')) { S.device = { ...S.device, name: dn }; await CORE.setMeta('device', S.device); }
+    const dn = $('#s_devname')?.value.trim() || ''; if (S.device && dn !== (S.device.name || '')) { S.device = { ...S.device, name: dn }; await CORE.setMeta('device', S.device); await ensureBagLetter().catch(() => { }); }
     await CORE.setMeta('settings', s); CORE.setMyName(s.name).catch(() => { }); applyTheme(); toast('Settings saved'); updatePill(); viewSettings();
   };
   $('#lf') && ($('#lf').onsubmit = async e => {
@@ -3252,7 +3278,7 @@ async function custodyEvent(code, kind, action, extra = {}) {
 }
 async function createBag(level, code, contents) {
   const b = mk('bags', level.id, {});
-  b.data = { qr: code, bag_no: nextNum(live('bags').filter(r => r.site === level.site), 'bag_no'), contents: contents || 'Prehistoric artifacts', date: today(), _status: 'complete', _missing: [] };
+  b.data = { qr: code, bag_no: nextBagNo(level.site), contents: contents || 'Prehistoric artifacts', date: today(), _status: 'complete', _missing: [] };
   await save(b);
   await custodyEvent(code, 'bag', 'Collected in field', { location: get(level.site)?.data.sitename || '' });
   return b;
@@ -3362,7 +3388,7 @@ function soilPrompt(level, d, kind = 'soil') {
 }
 async function createLabBag(level, code, contents) {
   const b = mk('bags', level.id, {});
-  b.data = { qr: code, bag_no: nextNum(live('bags').filter(r => r.site === level.site), 'bag_no'), contents, date: today(), notes: 'Bagged in the lab', _status: 'complete', _missing: [] };
+  b.data = { qr: code, bag_no: nextBagNo(level.site), contents, date: today(), notes: 'Bagged in the lab', _status: 'complete', _missing: [] };
   await save(b); await custodyEvent(code, 'bag', 'Bagged in lab', { location: 'Lab' });
   return b;
 }
@@ -5342,7 +5368,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.85';
+const APPV = '1.86';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
@@ -5364,7 +5390,7 @@ try { new PerformanceObserver(l => l.getEntries().forEach(x => { if (x.duration 
     S.device = { id: Math.random().toString(36).slice(2, 6).toUpperCase(), kind };
     await CORE.setMeta('device', S.device);
   }
-  await reload(); applyTheme(); updatePill(); await Promise.race([loadRegistry(false), new Promise(r => setTimeout(r, 5000))]); await migrateCodes();
+  await reload(); applyTheme(); updatePill(); try { await ensureBagLetter(); } catch (e) { } await Promise.race([loadRegistry(false), new Promise(r => setTimeout(r, 5000))]); await migrateCodes();
   if (TESTMODE) { $('#testbar').classList.remove('hidden'); }
   if (TESTMODE && S.settings.test_only) $('#testbar').textContent = '🧪 TEST MODE (your account, for now): practice data only, not project data';
   render();

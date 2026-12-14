@@ -189,7 +189,7 @@ const TABLES = {
     title: r => `Bag ${r.bag_no ?? '?'} · ${r.contents || ''}`,
     fields: [
       { k: 'qr', l: 'Bag label (QR)', t: 'qr', req: 1, w: 2 },
-      { k: 'bag_no', l: 'Bag / FS no.', t: 'int', req: 1 },
+      { k: 'bag_no', l: 'Bag / FS no.', t: 'text', req: 1, help: 'Tablet letter + number (e.g. G-12): each phone or tablet has its own letter, so two of them can never give out the same number.' },
       { k: 'contents', l: 'Contents', t: 'select', o: 'bag_contents' },
       { k: 'field_count', l: 'Count (field)', t: 'int' },
       { k: 'date', l: 'Date', t: 'date' },
@@ -545,6 +545,12 @@ TABLES.blocks = {
   label: 'Work block', plural: 'Work blocks', parent: null, mode: 'hours', legacy: null,
   title: r => { const f = d => d ? `${+d.slice(5, 7)}/${+d.slice(8, 10)}` : '?'; return r.name || `Block ${f(r.start)} – ${f(r.end)}`; },
   fields: [{ k: 'name', l: 'Name', t: 'text' }, { k: 'start', l: 'First day (travel up)', t: 'date', req: 1 }, { k: 'end', l: 'Last day (travel home)', t: 'date', req: 1 }, { k: 'place', l: 'Place', t: 'text' }, { k: 'notes', l: 'Notes', t: 'area', w: 3 }],
+};
+/* Each phone / tablet registers its bag letter here, so no two devices ever hand out the same bag number. */
+TABLES.devices = {
+  label: 'Device', plural: 'Devices', parent: null, mode: 'hours', legacy: null,
+  title: r => `${r.name || r.kind || 'Device'} (${r.letter || '?'})`,
+  fields: [{ k: 'letter', l: 'Bag letter', t: 'text' }, { k: 'name', l: 'Name', t: 'text' }],
 };
 LISTS.day_kind = { field: 'Field day', travel_out: 'Travel to the field', travel_back: 'Travel home', off: 'Day off' };
 LISTS.quad = ['Unknown (find later)'];
