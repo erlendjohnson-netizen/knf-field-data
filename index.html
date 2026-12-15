@@ -419,7 +419,7 @@ async function runSync(manual) {
     const r = await CORE.sync();
     S.syncErr = null;
     if (r && !r.skipped && !REG.list.length) await loadRegistry(true);
-    if (r && !r.skipped) { await reload(); if (r.pulled) await migrateCodes(); if (r.pulled) await ensureBagLetter().catch(() => { }); refreshProfile(); if (manual) toast(`Synced: ${r.pushed} up, ${r.pulled} down`); if (r.pulled) render(); }
+    if (r && !r.skipped) { await reload(); if (r.pulled) await migrateCodes(); if (r.pulled) await ensureBagLetter().catch(() => { }); refreshProfile(); if (manual) toast(`Synced: ${r.pushed} up, ${r.pulled} down`); if (r.pulled && !S.formDirty && !scanStream && !document.querySelector('.modal')) render(); }   // never redraw under someone typing or scanning
   } catch (e) { S.syncErr = e.message; plog('sync', e.message); if (manual) toast(e.message); }
   S.syncing = false; S.lastSync = await CORE.getMeta('last_sync'); S.session = await CORE.getMeta('session'); updatePill();
   if (location.hash.startsWith('#/data')) render();
@@ -3674,11 +3674,13 @@ function outstanding(b) { const st = itemState(b.data.qr); return !st.box && !LA
 function dcExpected(dc) {
   const set = new Set(dc.expected);
   live('bags').forEach(b => { if (dc.sites.includes(b.site) && outstanding(b)) set.add(b.data.qr); });
+  // a bag that only reached this phone during the check (bagged on a phone that synced late) and was scanned is expected too
+  (dc.scanned || []).forEach(x => { const b = live('bags').find(y => y.data.qr === x.code); if (b && dc.sites.includes(b.site)) set.add(x.code); });
   return [...set];
 }
 function dcClassify(dc, code) {
   const b = live('bags').find(x => x.data.qr === code);
-  if (!b) return { ok: false, why: 'Label not linked to any level on this device: its level may not have synced yet, or the label was never scanned at Finish' };
+  if (!b) return { ok: false, why: 'Label not linked to any level on this phone: the phone that bagged it may not have synced yet (it sorts itself out when both have synced), or the label was never scanned at Finish' };
   if (!dc.sites.includes(b.site)) return { ok: false, why: `Bag from another site (${bagWhere(bagInfo(b))})`, b };
   return { ok: true, b };
 }
@@ -3711,7 +3713,8 @@ async function dcScanBags() {
     const code = await openScanner(`Box ${S.dc.box} · ${s.okN} of ${s.exp.length} bags scanned`, undefined, { multi: true }); if (!code) break;
     if (code.startsWith('X-')) { await dcSetBox(code); scanFeedback('ok'); toast(`Now filling box ${code}`); continue; }
     if (S.dc.scanned.some(x => x.code === code)) { scanFeedback('bad'); toast(`${code} was already scanned`); continue; }
-    const c = dcClassify(S.dc, code), st = itemState(code);
+    let c = dcClassify(S.dc, code); const st = itemState(code);
+    if (!c.b && canSyncNow()) { toast(`${code} isn’t on this phone yet: getting the latest from the server…`); if (await dcFreshen(true)) c = dcClassify(S.dc, code); }
     await custodyEvent(code, 'bag', 'Placed in box', { from_person: st.holder, box_qr: S.dc.box, location: 'Box ' + S.dc.box, notes: 'End-of-day bag check' });
     S.dc.scanned.push({ code, box: S.dc.box, time: now() }); await saveDC();
     scanFeedback(c.ok ? 'ok' : 'bad');
@@ -3735,9 +3738,20 @@ function extrasHTML(extras) {
   if (!extras.length) return '<div class="check okc">No extra labels ✓</div>';
   return `<ul class="card dcgroup">${extras.map(x => `<li><b>${esc(x.code)}</b> (box ${esc(x.box)}): ${esc(x.why)}</li>`).join('')}</ul>`;
 }
+// get the other phones' bags before (and during) a bag check, so they count as expected, not extra
+const canSyncNow = () => navigator.onLine && S.session && !S.session.expired;
+async function dcFreshen(force) {
+  if (!canSyncNow() || S.syncing) return false;
+  if (!force && S._dcSyncAt && Date.now() - S._dcSyncAt < 60000) return false;
+  S._dcSyncAt = Date.now(); await runSync(); return !S.syncErr;
+}
 async function viewDayCheck() {
   setTitle('End-of-day bag check');
   if (S.dc === undefined) S.dc = (await CORE.getMeta('daycheck')) || null;
+  if (canSyncNow() && !S.syncing && (!S._dcSyncAt || Date.now() - S._dcSyncAt > 60000)) {   // always start from the latest bags on the server
+    $('#app').innerHTML = '<h2>End-of-day bag check</h2><div class="check">⟳ Getting the latest bags from the other phones and tablets…</div>';
+    await dcFreshen(true); if (!location.hash.startsWith('#/daycheck')) return;
+  }
   const pend = pending(), last = S.lastSync ? new Date(S.lastSync).toLocaleString() : 'never';
   const syncNote = `<div class="check">Before you start, have <b>every crew phone and tablet sync</b> (the pill at the top turns green). Bags on a device that hasn’t synced show up here as <b>extra</b>, and their levels can’t be checked. This device: last sync ${esc(last)}${pend ? `, <b>${pend} record${pend > 1 ? 's' : ''} waiting to upload</b>` : ''}. <button class="btn sm" id="dcsync">⟳ Sync now</button></div>`;
   if (!S.dc) {
@@ -3752,6 +3766,11 @@ async function viewDayCheck() {
       ${reportButtons(today())}
       <h3>Past checks</h3><div class="list">${past.map(r => rowHTML(r, `<small>${esc(r.data.checked_by || '')} · ${r.data.scanned_n ?? 0} scanned · ${r.data.missing_n ?? 0} missing · ${r.data.extra_n ?? 0} extra</small>`)).join('') || '<div class="empty">None yet</div>'}</div>`;
     $('#dcstart').onclick = async () => {
+      if (!S._dcSyncAt || Date.now() - S._dcSyncAt > 10 * 60000 || S.syncErr) {
+        const ok = canSyncNow() && await dcFreshen(true);
+        if (!ok && !(await ask(`This phone couldn’t get the latest bags from the server (${canSyncNow() ? 'sync failed: ' + (S.syncErr || '?') : 'no connection'}). Last synced: ${S.lastSync ? new Date(S.lastSync).toLocaleString() : 'never'}.\n\nBags bagged on other phones since then will show as EXTRA until this phone syncs (they sort themselves out when it does). Start anyway?`, 'Start anyway', 'Not yet'))) return;
+        if (ok) return viewDayCheck();   // the list of sites and bags may have changed
+      }
       const sites = [...document.querySelectorAll('.dcsite input:checked')].map(i => i.value);
       if (!sites.length && !(await ask('No sites chosen. Every bag scanned will count as extra. Start anyway?', 'Start'))) return;
       S.dc = { date: today(), started: now(), by: me(), sites, expected: [], scanned: [], boxes: [], box: null };
@@ -3759,8 +3778,9 @@ async function viewDayCheck() {
       if (await dcScanBox()) await dcScanBags(); else viewDayCheck();
     };
   } else {
-    const s = dcSummary(S.dc);
+    const s = dcSummary(S.dc), unknown = s.extras.filter(x => /not linked/.test(x.why)).length;
     $('#app').innerHTML = `<h2>End-of-day bag check <span class="badge">in progress</span></h2>
+      ${unknown ? `<div class="check"><b>${unknown} scanned label${unknown > 1 ? 's are' : ' is'} not on this phone yet</b>, probably bagged on a phone that hasn’t synced. Have that phone sync, then tap <button class="btn sm" id="dcresync">⟳ Get the latest</button>: they move from extra to scanned.</div>` : ''}
       <div class="dcstats"><div><b>${s.exp.length}</b>expected</div><div class="ok"><b>${s.okN}</b>scanned</div><div class="${s.missing.length ? 'bad' : 'ok'}"><b>${s.missing.length}</b>missing</div><div class="${s.extras.length ? 'warn' : ''}"><b>${s.extras.length}</b>extra</div></div>
       <div class="card">Current box: <b>${esc(S.dc.box || 'none')}</b>${S.dc.boxes.length > 1 ? ` <span class="help">(boxes so far: ${esc(S.dc.boxes.join(', '))})</span>` : ''} <button class="btn sm sec" id="dcbox">Change box</button>
         <div class="btns"><button class="btn big" id="dcscan">📷 Scan bags</button></div>
@@ -3771,6 +3791,7 @@ async function viewDayCheck() {
       <h3>Scanned (${S.dc.scanned.length})</h3><div class="card dcgroup"><ul>${[...S.dc.scanned].reverse().map(x => { const c = dcClassify(S.dc, x.code); return `<li>${c.ok ? '✓' : '⚠'} <b>${esc(x.code)}</b> → box ${esc(x.box)}${c.ok ? ' · ' + esc(bagWhere(bagInfo(c.b))) : ' · extra'}</li>`; }).join('') || '<li class="help">Nothing yet</li>'}</ul></div>
       <div class="formbar"><button class="btn" id="dcfin">Finish check &amp; make report</button><button class="btn sec" id="dcx">Abandon check</button></div>`;
     $('#dcscan').onclick = dcScanBags;
+    $('#dcresync') && ($('#dcresync').onclick = async () => { const ok = await dcFreshen(true); toast(ok ? 'Up to date ✓' : S.syncErr || 'No connection'); viewDayCheck(); });
     $('#app').querySelectorAll('[data-found]').forEach(b => b.onclick = async () => {
       const code = b.dataset.found; if (!S.dc.box && !(await dcScanBox())) return viewDayCheck();
       const st = itemState(code);
@@ -5368,7 +5389,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.86';
+const APPV = '1.87';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
@@ -5405,6 +5426,10 @@ try { new PerformanceObserver(l => l.getEntries().forEach(x => { if (x.duration 
   if (draftCount()) setTimeout(async () => { if (await ask(`⚠ ${draftCount()} UNFINISHED record(s) on this device are NOT sent to the project. Finish them now?`, 'Show me', 'Later')) location.hash = '#/drafts'; }, 600);
   if (S.session && !S.session.expired && navigator.onLine) await Promise.race([refreshProfile(), new Promise(r => setTimeout(r, 6000))]);
   runSync();
+  // a phone left open all afternoon still gets the other phones' records: every 5 minutes while on screen, and on coming back
+  setInterval(() => { if (document.visibilityState === 'visible' && !S.formDirty) runSync(); }, 5 * 60000);
+  addEventListener('online', () => runSync());
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && (!S.lastSync || Date.now() - Date.parse(S.lastSync) > 2 * 60000)) runSync(); });
 })();
 </script>
 </body>
