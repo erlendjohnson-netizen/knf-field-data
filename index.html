@@ -3684,13 +3684,49 @@ function dcClassify(dc, code) {
   if (!dc.sites.includes(b.site)) return { ok: false, why: `Bag from another site (${bagWhere(bagInfo(b))})`, b };
   return { ok: true, b };
 }
-function dcSummary(dc) {
-  const exp = dcExpected(dc), got = new Set(dc.scanned.map(s => s.code));
+function dcSummary(dc, exp = dcExpected(dc)) {
+  const got = new Set(dc.scanned.map(s => s.code));
   const missing = exp.filter(c => !got.has(c)).map(c => bagInfo(live('bags').find(b => b.data.qr === c)));
   const extras = dc.scanned.map(s => ({ ...s, ...dcClassify(dc, s.code) })).filter(s => !s.ok).map(s => ({ code: s.code, box: s.box, why: s.why }));
   return { exp, missing, extras, okN: dc.scanned.length - extras.length };
 }
 const saveDC = () => CORE.setMeta('daycheck', S.dc || null);
+const localDay = iso => { const d = new Date(iso); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
+function dcRecord(dc, s, extra = {}) {
+  const r = mk('daychecks', null, {});
+  r.data = { date: dc.date, checked_by: dc.by, started: dc.started, finished: dc.finished || now(), sites: dc.sites.map(id => get(id)?.data.sitename || '?').join(', '), site_ids: dc.sites, boxes: dc.boxes.join(', '),
+    expected_n: s.exp.length, scanned_n: s.okN, missing_n: s.missing.length, extra_n: s.extras.length,
+    expected: s.exp, scanned: dc.scanned, missing: s.missing, extras: s.extras, notes: '', _status: 'complete', _missing: [], ...extra };
+  return r;
+}
+// A check left open on an earlier day is never reused: its scans are saved as a check for the day they were scanned,
+// scans made today move into today's check, and today starts from today's bags.
+async function loadDC() {
+  if (S.dc === undefined) S.dc = (await CORE.getMeta('daycheck')) || null;
+  const dc = S.dc; if (!dc || dc.date === today()) return;
+  const t = today(), bag = c => live('bags').find(b => b.data.qr === c);
+  const byDay = groupBy((dc.scanned || []).map(x => ({ ...x, day: x.time ? localDay(x.time) : dc.date })), 'day');
+  const saved = [];
+  for (const [day, l] of Object.entries(byDay).sort()) {
+    if (day === t) continue;
+    const scanned = l.map(({ day: _d, ...x }) => x);
+    // the sites are the ones chosen plus the sites of the bags actually scanned that day
+    const got = scanned.map(x => bag(x.code)?.site).filter(Boolean);
+    const sites = [...new Set(day === dc.date || !got.length ? [...dc.sites, ...got] : got)];
+    const part = { ...dc, date: day, sites, scanned, boxes: [...new Set(scanned.map(x => x.box).filter(Boolean))], started: day === dc.date ? dc.started : scanned[0].time, finished: scanned[scanned.length - 1].time };
+    // expected that day: the bags scanned at those sites, plus bags bagged that day or earlier there that are still not in a box
+    const exp = new Set(scanned.map(x => x.code).filter(c => bag(c) && sites.includes(bag(c).site)));
+    live('bags').forEach(b => { if (sites.includes(b.site) && outstanding(b) && bagInfo(b).date <= day) exp.add(b.data.qr); });
+    const s = dcSummary(part, [...exp]);
+    await save(dcRecord(part, s, { auto_saved: 1, notes: `Not finished in the app on ${day}; saved automatically on ${t} when the next bag check was opened.` }));
+    saved.push(`${day}: ${scanned.length} bag${scanned.length > 1 ? 's' : ''}`);
+  }
+  const keep = (byDay[t] || []).map(({ day: _d, ...x }) => x);
+  S.dc = keep.length ? { date: t, started: keep[0].time, by: dc.by, sites: [...new Set(keep.map(x => bag(x.code)?.site).filter(Boolean))], expected: [], scanned: keep, boxes: [...new Set(keep.map(x => x.box))], box: keep[keep.length - 1].box } : null;
+  if (S.dc) { if (!S.dc.sites.length) S.dc.sites = dc.sites; S.dc.expected = dcExpected(S.dc); }
+  await saveDC();
+  if (saved.length) { toast(`An unfinished bag check from ${dc.date} was saved for its own day (${saved.join(' · ')}). Today’s check starts fresh.`); runSync(); }
+}
 function groupBy(list, k) { const g = {}; list.forEach(x => (g[x[k]] ||= []).push(x)); return g; }
 async function dcScanBox() {
   const bx = await openScanner('Scan the BOX label the bags go into'); if (!bx) return false;
@@ -3747,10 +3783,11 @@ async function dcFreshen(force) {
 }
 async function viewDayCheck() {
   setTitle('End-of-day bag check');
-  if (S.dc === undefined) S.dc = (await CORE.getMeta('daycheck')) || null;
+  await loadDC();
   if (canSyncNow() && !S.syncing && (!S._dcSyncAt || Date.now() - S._dcSyncAt > 60000)) {   // always start from the latest bags on the server
     $('#app').innerHTML = '<h2>End-of-day bag check</h2><div class="check">⟳ Getting the latest bags from the other phones and tablets…</div>';
     await dcFreshen(true); if (!location.hash.startsWith('#/daycheck')) return;
+    await loadDC();
   }
   const pend = pending(), last = S.lastSync ? new Date(S.lastSync).toLocaleString() : 'never';
   const syncNote = `<div class="check">Before you start, have <b>every crew phone and tablet sync</b> (the pill at the top turns green). Bags on a device that hasn’t synced show up here as <b>extra</b>, and their levels can’t be checked. This device: last sync ${esc(last)}${pend ? `, <b>${pend} record${pend > 1 ? 's' : ''} waiting to upload</b>` : ''}. <button class="btn sm" id="dcsync">⟳ Sync now</button></div>`;
@@ -3779,7 +3816,7 @@ async function viewDayCheck() {
     };
   } else {
     const s = dcSummary(S.dc), unknown = s.extras.filter(x => /not linked/.test(x.why)).length;
-    $('#app').innerHTML = `<h2>End-of-day bag check <span class="badge">in progress</span></h2>
+    $('#app').innerHTML = `<h2>End-of-day bag check <span class="badge">in progress · ${esc(S.dc.date)}</span></h2>
       ${unknown ? `<div class="check"><b>${unknown} scanned label${unknown > 1 ? 's are' : ' is'} not on this phone yet</b>, probably bagged on a phone that hasn’t synced. Have that phone sync, then tap <button class="btn sm" id="dcresync">⟳ Get the latest</button>: they move from extra to scanned.</div>` : ''}
       <div class="dcstats"><div><b>${s.exp.length}</b>expected</div><div class="ok"><b>${s.okN}</b>scanned</div><div class="${s.missing.length ? 'bad' : 'ok'}"><b>${s.missing.length}</b>missing</div><div class="${s.extras.length ? 'warn' : ''}"><b>${s.extras.length}</b>extra</div></div>
       <div class="card">Current box: <b>${esc(S.dc.box || 'none')}</b>${S.dc.boxes.length > 1 ? ` <span class="help">(boxes so far: ${esc(S.dc.boxes.join(', '))})</span>` : ''} <button class="btn sm sec" id="dcbox">Change box</button>
@@ -3803,10 +3840,7 @@ async function viewDayCheck() {
     $('#dcfin').onclick = async () => {
       const s2 = dcSummary(S.dc);
       if (s2.missing.length && !(await ask(`${s2.missing.length} bag${s2.missing.length > 1 ? 's are' : ' is'} missing. Finish anyway?\n\nThey are listed in the report with who bagged them, and they stay on the expected list for the next check until they are found.`, 'Finish with missing bags', 'Keep scanning'))) return;
-      const r = mk('daychecks', null, {});
-      r.data = { date: S.dc.date, checked_by: S.dc.by, started: S.dc.started, finished: now(), sites: S.dc.sites.map(id => get(id)?.data.sitename || '?').join(', '), site_ids: S.dc.sites, boxes: S.dc.boxes.join(', '),
-        expected_n: s2.exp.length, scanned_n: s2.okN, missing_n: s2.missing.length, extra_n: s2.extras.length,
-        expected: s2.exp, scanned: S.dc.scanned, missing: s2.missing, extras: s2.extras, notes: '', _status: 'complete', _missing: [] };
+      const r = dcRecord(S.dc, s2);
       await save(r); S.dc = null; await saveDC(); runSync();
       const fd = (S._closeAfterCheck && get(S._closeAfterCheck)) || todayOpenDay(); S._closeAfterCheck = null;
       if (fd && fd.data.day_status === 'open' && canLead() && await ask('Bag check saved ✓\n\nClose today’s field day now (everyone back at the hotel)?', 'Close the day', 'Not yet')) { location.hash = '#/fieldday/' + fd.id + '?close=1'; return; }
@@ -4286,7 +4320,7 @@ function viewCustody() {
       ...live('boxes').filter(b => m(b) || `${b.data.box_no} ${b.data.location || ''} ${b.data.contents_desc || ''}`.toLowerCase().includes(q)).map(b => ({ code: b.data.qr, kind: 'Box' }))].slice(0, 40);
   }
   const recent = live('custody').filter(e => e.created_by === me()).sort((a, b) => (b.data.time || '').localeCompare(a.data.time || '')).slice(0, 8);
-  const dc = S.dc;
+  const dc = S.dc && S.dc.date === today() ? S.dc : null;
   $('#app').innerHTML = `<h2>Artifact custody</h2>
     <div class="cgrid" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px">
       <button class="btn big" id="cscan" style="min-height:88px;flex-direction:column">▣ Look up<small style="display:block;font-weight:400;font-size:12px">scan any bag or box</small></button>
@@ -4910,7 +4944,7 @@ function viewFieldDay(id, qs) {
   $('#fd_lead') && ($('#fd_lead').onclick = () => { const old = d.lead; d.lead = me(); d.lead_uid = S.session?.uid || null; commit(`Lead changed from ${old} to ${me()}`); });
   $('#fd_reopen') && ($('#fd_reopen').onclick = async () => { if (!(await ask('Reopen this day so the times can be changed?', 'Reopen'))) return; d.day_status = 'open'; commit('Reopened'); });
   const closeIt = async () => {
-    if (S.dc === undefined) S.dc = (await CORE.getMeta('daycheck')) || null;
+    await loadDC();
     if (S.dc && S.dc.scanned?.length) {
       const go = await ask(`⚠ The bag check on this phone is not finished: ${S.dc.scanned.length} bag${S.dc.scanned.length > 1 ? 's' : ''} scanned, but no report has been made.\n\nFinish it first (“Finish check & make report”), or the daily report will not have a proper bag check.`, 'Finish the bag check', 'Close the day anyway');
       if (go) { S._closeAfterCheck = r.id; location.hash = '#/daycheck'; return; }
@@ -5389,7 +5423,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.87';
+const APPV = '1.88';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
