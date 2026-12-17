@@ -1046,7 +1046,7 @@ function validate(tbl, d, rec) {
     const v = d[f.k]; if (blank(v)) continue;
     const want = tbl === 'boxes' ? 'X' : 'B', pc = parseCode(v);
     if (!pc || pc[0] !== want) { errs[f.k] = want === 'B' ? 'Not a bag label (B-XXXXXX)' : 'Not a box label (X-XXXXXX)'; continue; }
-    const used = live(tbl === 'boxes' ? 'boxes' : 'bags').find(r => r.data.qr === pc && r.id !== rec.id);
+    const used = live(tbl === 'boxes' ? 'boxes' : 'bags').find(r => r.data.qr === pc && r.id !== rec?.id && !(tbl === 'levels' && r.parent === rec?.id));   // a level's own bag is not a clash
     if (used) errs[f.k] = `Label already used: ${TABLES[used.tbl].title(used.data)} at ${get(used.site)?.data.sitename || ''}`;
   }
   if (tbl === 'bags' && sib('bag_no', live('bags').filter(r => r.site === rec.site)).length) errs.bag_no = 'Bag no. already used at this site';
@@ -5429,7 +5429,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.90';
+const APPV = '1.91';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
