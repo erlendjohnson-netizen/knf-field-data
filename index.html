@@ -343,7 +343,7 @@ function compute(tbl, d, ctx) {
     const t = num(d.top_cm), b = num(d.bgscm);
     d.excdepth = (t != null && b != null) ? +(b - t).toFixed(1) : '';
     let area = null;
-    if (exc && isUnit(exc.data)) { const su = subsOf(exc.id).find(s => String(s.data.letter).toUpperCase() === String(d.excavation_unit || '').toUpperCase()); if (su) area = partsArea(partsOf(su)); }
+    if (exc && isUnit(exc.data)) { const su = subsOf(exc.id).find(s => String(s.data.letter).toUpperCase() === String(d.excavation_unit || '').toUpperCase()); if (su) area = partsArea(inWindow(su, d.levelno) ? su.data.window.parts : partsOf(su)); }
     else if (exc && num(exc.data.lengthcm) && num(exc.data.widthcm)) area = exc.data.lengthcm * exc.data.widthcm / 10000;
     d.volume_l = area != null && d.excdepth !== '' ? +(area * d.excdepth * 10).toFixed(1) : '';
   }
@@ -1496,6 +1496,7 @@ function defaults(tbl, parentId) {
     const suR = isUnit(p?.data) ? subsOf(parentId).find(s => String(s.data.letter).toUpperCase() === String(d.excavation_unit).toUpperCase()) : null;
     if (!lastSame && suR?.data.window_of) { const pl = ls.filter(r => String(r.data.excavation_unit).toUpperCase() === String(suR.data.window_of).toUpperCase()); lastSame = pl[pl.length - 1]; }
     d.levelno = !same.length && lastSame ? (num(lastSame.data.levelno) || 0) + 1 : nextNum(same, 'levelno');
+    if (inWindow(suR, d.levelno)) d.in_window = 1;
     d.top_cm = lastSame ? (num(lastSame.data.bgscm) ?? '') : 0;
     const th = +S.settings.level_cm || 10;
     d.excdepth = th; d.bgscm = (num(d.top_cm) ?? 0) + th;
@@ -1803,7 +1804,7 @@ function formView(rec, isNew, opts = {}) {
     // closing a test-unit subunit: it should end on two sterile levels, or say why not
     if (mode === 'finish' && rec.tbl === 'levels' && nd.terminal_level && isUnit(parent?.data) && !(st === 'draft')) {
       const why = await sterileCheck(parent, rec, nd); if (why === false) return;
-      if (why === 'window') { nd.close_override = 'Continued below in a quarter-unit window'; S._winAfter = { exc: parent.id, of: String(nd.excavation_unit || '').toUpperCase() }; }
+      if (why === 'window') { delete nd.terminal_level; delete nd.close_override; S._winAfter = { exc: parent.id, of: String(nd.excavation_unit || '').toUpperCase() }; }
       else if (why) nd.close_override = why; else delete nd.close_override;
     }
     if (mode === 'finish' && rec.tbl === 'tabulation' && miss.some(diagCat) && miss.every(isAfter)) {
@@ -2419,6 +2420,8 @@ function nextLetter(excId) {
   for (let i = 1; i < 702; i++) { const L = i <= 26 ? String.fromCharCode(64 + i) : String.fromCharCode(64 + Math.floor((i - 1) / 26)) + String.fromCharCode(65 + (i - 1) % 26); if (!used.has(L)) return L; }
   return '';
 }
+// a ¼-unit window stays in its subunit's EU: levels from window.from_level down are dug in the smaller square
+const inWindow = (su, levelno) => !!(su?.data.window && num(levelno) != null && num(levelno) >= num(su.data.window.from_level));
 function partsArea(parts) { return r2(parts.reduce((a, p) => a + (+p.w) * (+p.h), 0)); }
 function sizeLabel(parts) {
   if (!parts.length) return '';
@@ -2485,6 +2488,7 @@ function unitPlanSVG(e, o = {}) {
     const lv = kids(s.parent, 'levels').filter(l => String(l.data.excavation_unit).toUpperCase() === String(s.data.letter).toUpperCase());
     const cls = 'su' + (s.data.window_of ? ' win' : '') + (o.sel && o.sel === s.data.letter ? ' sel' : '') + (lv.some(l => l.data.terminal_level) ? ' done' : '');
     body += pieces(ps, cls, s.data.letter, s.id);
+    if (s.data.window) body += pieces(s.data.window.parts, 'su win', s.data.letter, s.id);
     if (big) body += `<text x="${big.x + big.w / 2}" y="${Y(big.y + big.h / 2)}" class="sut${s.data.window_of ? ' win' : ''}">${esc(s.data.letter)}</text>`;
   }
   if (o.parts) body += o.parts.map((p, i) => `<rect x="${p.x}" y="${Y(p.y + p.h)}" width="${p.w}" height="${p.h}" class="su edit${i === (o.active ?? 0) ? ' act' : ''}" data-pi="${i}"/>`).join('');
@@ -2544,7 +2548,7 @@ function sterileCheck(exc, rec, nd) {
     m.innerHTML = `<div class="card bagprompt" style="max-width:480px"><b class="t">⚠ Subunit ${esc(eu)}: ${n === 0 ? 'this level is not sterile' : 'only one sterile level'}</b>
       <p style="margin:6px 0">Test units are closed after <b>two sterile levels</b> in a row. ${n === 0 ? 'This last level has artifacts.' : 'Only this last level is sterile; the one above it had artifacts.'} Dig another level, or close the subunit anyway and say why.</p>
       <div class="f"><label for="ovr">Why close it now?</label><textarea id="ovr" rows="3" placeholder="e.g. hit the water table / clay subsoil reached / unit stopped by the PI">${esc(nd.close_override || '')}</textarea></div>
-      <div class="btns" style="justify-content:flex-end"><button class="btn sec" id="ovno">Keep digging</button>${su && !su.data.window_of ? '<button class="btn sec" id="ovwin">Close &amp; dig a ¼-unit window</button>' : ''}<button class="btn bad" id="ovyes">Close it anyway</button></div>
+      <div class="btns" style="justify-content:flex-end"><button class="btn sec" id="ovno">Keep digging</button>${su && !su.data.window_of && !su.data.window ? '<button class="btn sec" id="ovwin">Close &amp; dig a ¼-unit window</button>' : ''}<button class="btn bad" id="ovyes">Close it anyway</button></div>
       <div class="help">A ¼-unit window is a smaller square dug inside this subunit, below its floor, to reach sterile.</div></div>`;
     document.body.append(m);
     $('#ovno', m).onclick = () => { m.remove(); resolve(false); };
@@ -2651,7 +2655,7 @@ function viewUnitCloseout(id) {
     else if (!r.lv.length) act = `<a class="btn sm" href="#/new/levels/${id}?su=${encodeURIComponent(s.data.letter)}">Start level 1</a><button class="btn sm sec bad" data-delsu="${s.id}">Delete ${L} (added by mistake)</button>`;
     else if (!r.term) act = `<button class="btn sm" data-closelv="${r.last.id}">Make level ${esc(r.last.data.levelno)} the last level</button><a class="btn sm sec" href="#/new/levels/${id}?su=${encodeURIComponent(s.data.letter)}">Dig another level</a>`;
     return `<div style="display:flex;gap:6px;align-items:flex-start;padding:6px 0;border-top:1px solid var(--line)">${tick(r.closed)}<div style="flex:1">
-      <b>${s.data.window_of ? `${L} · ¼ window in ${esc(s.data.window_of)}` : `Subunit ${L}`}</b> <span class="help">${r.lv.length ? `${r.lv.length} level${r.lv.length > 1 ? 's' : ''} to ${esc(r.last.data.bgscm)} cmbs · ${r.ster} sterile at the bottom` : 'no levels'}${r.closed ? ' · closed' : ''}</span>
+      <b>${s.data.window_of ? `${L} · ¼ window in ${esc(s.data.window_of)}` : `Subunit ${L}`}</b>${s.data.window ? ` <span class="badge">¼ window from level ${esc(s.data.window.from_level)}</span>` : ''} <span class="help">${r.lv.length ? `${r.lv.length} level${r.lv.length > 1 ? 's' : ''} to ${esc(r.last.data.bgscm)} cmbs · ${r.ster} sterile at the bottom` : 'no levels'}${r.closed ? ' · closed' : ''}</span>
       ${r.term?.data.close_override ? `<div class="help">Closed early: ${esc(r.term.data.close_override)}</div>` : ''}
       ${act ? `<div class="btns" style="margin-top:4px">${act}</div>` : ''}</div></div>`;
   };
@@ -2663,7 +2667,7 @@ function viewUnitCloseout(id) {
       ? `Reached in ${rows.filter(r => r.closed && r.ster >= 2).map(r => esc(r.s.data.letter)).join(', ')}.`
       : sterWhy ? `<b>Closing without a second sterile level.</b> Reason: ${esc(sterWhy)}`
       : `No closed subunit ends in two sterile levels yet. Dig deeper in one subunit, or dig a <b>¼-unit window</b> (a smaller square inside a subunit, below its floor) until two levels in a row have no artifacts.`}</div></div>
-      ${sterOk ? '' : `<div class="btns">${sterWhy ? '<button class="btn sm sec" id="sterwhy">Change the reason</button><button class="btn sm sec" id="sterclr">Remove (dig the sterile levels instead)</button>' : rows.filter(r => r.lv.length && !r.s.data.window_of).map(r => `<a class="btn sm sec" href="#/window/${id}?of=${encodeURIComponent(r.s.data.letter)}">Dig a ¼ window in ${esc(r.s.data.letter)}</a>`).join('') + '<button class="btn sm sec bad" id="sterwhy">Close without a second sterile level…</button>'}</div>`}</div>
+      ${sterOk ? '' : `<div class="btns">${sterWhy ? '<button class="btn sm sec" id="sterwhy">Change the reason</button><button class="btn sm sec" id="sterclr">Remove (dig the sterile levels instead)</button>' : rows.filter(r => r.lv.length && !r.s.data.window_of && !r.s.data.window).map(r => `<a class="btn sm sec" href="#/window/${id}?of=${encodeURIComponent(r.s.data.letter)}">Dig a ¼ window in ${esc(r.s.data.letter)}</a>`).join('') + '<button class="btn sm sec bad" id="sterwhy">Close without a second sterile level…</button>'}</div>`}</div>
     ${H('co-photo', 3, 'Close-out photos')}<div class="card">
       <div style="display:flex;gap:6px;align-items:center;padding:4px 0">${tick(ph.overview)}<span style="flex:1">Pre-excavation photo of the unit</span>${ph.overview ? '' : photoBtn('Pre-excavation', 'Pre-excavation')}</div>
       <div style="display:flex;gap:6px;align-items:center;padding:4px 0;flex-wrap:wrap">${tick(ph.walls.length >= 2)}<span style="flex:1">Two walls${ph.walls.length ? ` <span class="help">(done: ${ph.walls.map(w => esc(w.replace('Wall profile – ', ''))).join(', ')})</span>` : ''}</span>
@@ -2925,22 +2929,22 @@ function viewWindow(id, of) {
   const big = partsOf(par).slice().sort((a, b) => b.w * b.h - a.w * a.h)[0], w = r2(big.w / 2), h = r2(big.h / 2);
   const Q = { SW: { x: big.x, y: big.y }, SE: { x: r2(big.x + w), y: big.y }, NW: { x: big.x, y: r2(big.y + h) }, NE: { x: r2(big.x + w), y: r2(big.y + h) } };
   S.winQ = Q[S.winQ] ? S.winQ : 'SW';
-  const part = { ...Q[S.winQ], w, h }, L = nextLetter(id), closedPar = lv.some(l => l.data.terminal_level);
+  if (par.data.window) { toast(`${of} already has a window`); location.hash = '#/rec/' + id; return; }
+  const part = { ...Q[S.winQ], w, h }, next = (num(last.data.levelno) || 0) + 1;
   setTitle('¼-unit window in ' + of);
   $('#app').innerHTML = `${crumbs(e)}<h2>Dig a ¼-unit window in ${esc(of)}</h2>
-    <div class="help">A smaller square inside subunit ${esc(of)}, dug below its floor to reach two sterile levels. It gets its own letter (<b>${esc(L)}</b>) and carries on ${esc(of)}’s level numbers: its first level is <b>level ${(num(last.data.levelno) || 0) + 1}</b>, starting at <b>${esc(last.data.bgscm)} cmbs</b>.</div>
+    <div class="help">A smaller square inside subunit ${esc(of)}, dug below its floor to reach two sterile levels. It stays <b>EU ${esc(of)}</b> and carries on its level numbers: the first window level is <b>${esc(of)} level ${next}</b>, starting at <b>${esc(last.data.bgscm)} cmbs</b>.</div>
     <div class="card" style="margin-top:8px"><div id="planbox">${unitPlanSVG(e, { parts: [part] })}</div>
       <div class="f" style="margin-top:6px"><label>Which quarter of ${esc(of)}?</label><div class="btns">${Object.keys(Q).map(k => `<button class="btn sm ${k === S.winQ ? '' : 'sec'}" data-q="${k}">${k}</button>`).join('')}</div>
       <div class="help">${fmtM(w)} × ${fmtM(h)} m</div></div></div>
-    ${closedPar ? '' : `<div class="check">Level ${esc(last.data.levelno)} becomes the last level of ${esc(of)} (the window carries on below it).</div>`}
-    <div class="formbar"><button class="btn" id="wgo">Create window ${esc(L)} &amp; start level ${(num(last.data.levelno) || 0) + 1}</button><a class="btn sec" href="#/rec/${id}">Cancel</a></div>`;
+    <div class="formbar"><button class="btn" id="wgo">Start the window: ${esc(of)} level ${next}</button><a class="btn sec" href="#/rec/${id}">Cancel</a></div>`;
   $('#app').querySelectorAll('[data-q]').forEach(b => b.onclick = () => { S.winQ = b.dataset.q; viewWindow(id, of); });
   $('#wgo').onclick = async () => {
-    if (!closedPar) { last.data = { ...last.data, terminal_level: 1, close_override: last.data.close_override || `Continued below in ¼-unit window ${L}` }; await save(last); }
-    const su = mk('subunits', id, {});
-    su.data = { letter: L, window_of: of, parts: [part], opened: today(), reason: `¼-unit window in ${of} to reach sterile`, area_m2: partsArea([part]), size_label: `${sizeLabel([part])} window`, _status: 'complete', _missing: [] };
-    await save(su); toast(`Window ${L} created`);
-    location.hash = `#/new/levels/${id}?su=${encodeURIComponent(L)}`;
+    // the window carries on the same EU, so its parent's last level is no longer the last one
+    if (last.data.terminal_level) { const ld = { ...last.data }; delete ld.terminal_level; if (/window/i.test(ld.close_override || '')) delete ld.close_override; last.data = ld; await save(last); }
+    par.data = { ...par.data, window: { parts: [part], from_level: next, opened: today(), area_m2: partsArea([part]), size_label: sizeLabel([part]), reason: '¼-unit window to reach sterile' } };
+    await save(par); toast(`Window started in ${of}`);
+    location.hash = `#/new/levels/${id}?su=${encodeURIComponent(of)}`;
   };
 }
 
@@ -3221,7 +3225,7 @@ function unitSectionHTML(e) {
     <div class="card"><div id="unitplan">${subs.length ? unitPlanSVG(e, { sel }) : '<div class="empty">No subunits yet. Add the first one (+ Add subunit): it is the square next to the datum stake and gets the letter A.</div>'}</div>
     ${subs.length ? `<div class="btns">${subs.map(s => `<button class="btn sm ${s.data.letter === sel ? '' : 'sec'}" data-su="${esc(s.data.letter)}">${esc(s.data.letter)} · ${s.data.window_of ? '¼ window in ' + esc(s.data.window_of) : esc(s.data.size_label || '')}</button>`).join('')}</div>` : ''}
     ${sel ? `<div class="kv" style="margin-top:6px"><div><span>Subunit ${esc(sel)}</span><br>${lv.length ? `${lv.length} level${lv.length > 1 ? 's' : ''}, to ${esc(lv[lv.length - 1].data.bgscm)} cmbs${lv.some(l => l.data.terminal_level) ? ' (closed)' : ''}` : 'no levels yet'}</div></div>
-      <div class="btns"><a class="btn" href="#/new/levels/${e.id}?su=${encodeURIComponent(sel)}">+ Level in ${esc(sel)}</a><a class="btn sec" href="#/rec/${subs.find(s => s.data.letter === sel).id}">Edit / move ${esc(sel)}</a>${lv.length ? '' : `<button class="btn sec bad" data-delsu="${subs.find(s => s.data.letter === sel).id}">Delete ${esc(sel)}</button>`}${lv.length && !subs.find(s => s.data.letter === sel).data.window_of ? `<a class="btn sec" href="#/window/${e.id}?of=${encodeURIComponent(sel)}">Dig a ¼ window in ${esc(sel)}</a>` : ''}</div>
+      <div class="btns"><a class="btn" href="#/new/levels/${e.id}?su=${encodeURIComponent(sel)}">+ Level in ${esc(sel)}</a><a class="btn sec" href="#/rec/${subs.find(s => s.data.letter === sel).id}">Edit / move ${esc(sel)}</a>${lv.length ? '' : `<button class="btn sec bad" data-delsu="${subs.find(s => s.data.letter === sel).id}">Delete ${esc(sel)}</button>`}${lv.length && !subs.find(s => s.data.letter === sel).data.window_of && !subs.find(s => s.data.letter === sel).data.window ? `<a class="btn sec" href="#/window/${e.id}?of=${encodeURIComponent(sel)}">Dig a ¼ window in ${esc(sel)}</a>` : ''}</div>
       <div class="help">Tap a subunit on the plan (or its button) to select it.</div>` : ''}</div>
     ${unitSurfHTML(e)}
     <h3>Unit datum &amp; corner shots <span class="sp"></span><a class="btn sm" href="#/new/mappoints/${e.id}?corner">+ Shoot a corner</a></h3>
@@ -5425,7 +5429,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.89';
+const APPV = '1.90';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
