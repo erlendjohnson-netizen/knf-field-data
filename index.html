@@ -1249,8 +1249,10 @@ function completeness(rec, d) {
   if (t === 'features') {
     need('feature_type', 'Type'); need('depth_bgs', 'Top depth'); need('length_cm', 'Length'); need('width_cm', 'Width'); need('cultural', 'Cultural?'); need('description', 'Description');
     if (d.feature_type === 'Other') need('feature_type_other', 'Other type: describe');
-    if (!hasPhoto(['Plan view (top down)', 'Plan view'])) m.push('Photo: plan view (top down)');
-    if (!hasPhoto(['Bisect / profile', 'Profile/bisect'])) m.push('Photo: bisect / profile');
+    need('views', 'Photos / drawings: plan, profile or both');
+    const v = d.views || 'Plan and profile';   // older features without the choice need both, as before
+    if (/Plan/.test(v) && !hasPhoto(['Plan view (top down)', 'Plan view'])) m.push('Photo: plan view (top down)');
+    if (/profile/i.test(v) && !hasPhoto(['Bisect / profile', 'Profile/bisect'])) m.push('Photo: bisect / profile');
     if (!hasPhoto(['Field drawing'])) m.push('Photo of the field drawing');
   }
   if (t === 'samples') { need('depth', 'Depth'); if (blank(d.sample_context)) need('context', 'Context'); if (d.sample_type === 'OSL') need('collection', 'OSL collection method'); }
@@ -5423,7 +5425,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.88';
+const APPV = '1.89';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
