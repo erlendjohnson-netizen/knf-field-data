@@ -683,10 +683,13 @@ async function timesheetReminder(sb: any) {
 async function due(sb: any, mode: string) {
   const table = mode === 'test' ? 'records_test' : 'records', since = new Date(Date.now() - 3 * 864e5).toISOString(), today = dayOf(new Date().toISOString());
   const checks = await page(() => sb.from(table).select('id,data,created_at').eq('deleted', false).eq('tbl', 'daychecks').gte('created_at', since));
-  const { data: log } = await sb.from('report_log').select('day,checks_n').eq('mode', mode).gte('day', shiftDay(today, -4));
-  const sentN = new Map((log || []).map((l: any) => [l.day, l.checks_n]));
   const byDay = new Map<string, { n: number; last: string }>();
   checks.forEach((c: any) => { const d = c.data.date || dayOf(c.created_at), f = c.data.finished || c.created_at, o = byDay.get(d) || { n: 0, last: '' }; byDay.set(d, { n: o.n + 1, last: f > o.last ? f : o.last }); });
+  // a check saved late for an older day (e.g. one left unfinished on a phone) is not emailed automatically: staff can send it from the app
+  for (const d of [...byDay.keys()]) if (d < shiftDay(today, -3)) byDay.delete(d);
+  // what was already sent, for exactly these days (an older day must never look unsent and be emailed every 15 minutes)
+  const { data: log } = await sb.from('report_log').select('day,checks_n').eq('mode', mode).in('day', [...byDay.keys(), today]);
+  const sentN = new Map((log || []).map((l: any) => [l.day, l.checks_n]));
   // a day only gets reports if new fieldwork (excavations, levels, bags or features) was recorded that day
   const fieldwork = async (d: string) => {
     const lo = new Date(Date.parse(d + 'T00:00:00Z') - 864e5).toISOString(), hi = new Date(Date.parse(d + 'T00:00:00Z') + 2 * 864e5).toISOString();
@@ -698,7 +701,7 @@ async function due(sb: any, mode: string) {
   for (const [d, v] of byDay) if (Date.now() - Date.parse(v.last) >= WAIT_MIN * 6e4 && !(sentN.has(d) && (sentN.get(d) as number) >= v.n) && await fieldwork(d)) out.push({ day: d, n: v.n });
   // fieldwork but no bag check by 9 pm
   if (!byDay.has(today) && !sentN.has(today) && hourNow() >= FALLBACK_HOUR && await fieldwork(today)) out.push({ day: today, n: 0 });
-  return out;
+  return out.sort((a, b) => (a.day < b.day ? 1 : -1));   // newest day first
 }
 
 Deno.serve(async (req) => {
@@ -710,6 +713,8 @@ Deno.serve(async (req) => {
       // scheduled run: send whatever is due, to everyone who has the reports switched on
       const to = await recipients(sb), done: unknown[] = [];
       for (const mode of ['live']) for (const d of await due(sb, mode)) {
+        // log it before building, so a run that times out part-way never sends the same day again and again
+        await sb.from('report_log').upsert({ day: d.day, mode, checks_n: d.n, sent_at: new Date().toISOString(), sent_to: '', failed: 'sending…' });
         const r = to.length ? await deliver(sb, d.day, mode, to) : { sent: [], failed: ['nobody has the reports switched on'], checks: d.n };
         await sb.from('report_log').upsert({ day: d.day, mode, checks_n: d.n, sent_at: new Date().toISOString(), sent_to: r.sent.join(', '), failed: r.failed.join('; ') || null });
         done.push({ day: d.day, mode, sent: r.sent.length, failed: r.failed.length });
