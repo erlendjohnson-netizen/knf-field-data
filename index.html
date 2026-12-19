@@ -169,7 +169,7 @@ body:has(#missbar) #app{padding-bottom:110px}
 </style>
 </head>
 <body>
-<header id="hdr" title="Home"><a class="hback hidden" id="hback" href="#/"><span aria-hidden="true">‹</span> <span id="hbackt"></span></a><h1 id="ttl">KNF Field Data</h1><button class="pill" id="syncpill" onclick="location.hash='#/data'">—</button>
+<header id="hdr" title="Home"><a class="hback hidden" id="hback" href="#/"><span aria-hidden="true">‹</span> <span id="hbackt"></span></a><h1 id="ttl">KNF Field Data</h1><button class="pill" id="syncpill" onclick="if(S.newVer&&!S.formDirty){location.reload();return;}location.hash='#/data'">—</button>
 <a class="hbtn" href="#/settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></a></header>
 <nav class="tabs noprint" id="tabs">
   <a href="#/" data-t="home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Home</a>
@@ -373,6 +373,7 @@ function compute(tbl, d, ctx) {
 /* ================= persistence ================= */
 async function save(rec) {
   rec.updated_at = now(); rec.updated_by = me(); rec.dirty = 1;
+  if (rec.data && typeof rec.data === 'object') rec.data._appv = APPV;   // shows which devices are behind
   if (!rec.created_at) { rec.created_at = rec.updated_at; rec.created_by = me(); rec.created_uid = S.session?.uid || null; if (S.device && rec.data && !rec.data._dev) rec.data._dev = S.device; }
   S.recs.set(rec.id, rec);
   await CORE.putRec(rec);
@@ -437,10 +438,27 @@ function updatePill() {
   else if (!navigator.onLine) { t = n ? `Offline · ${n} waiting` : 'Offline'; cls += n ? ' warn' : ''; }
   else t = n ? `${n} to upload` : 'All synced ✓';
   const dc = draftCount(); if (dc && !S.syncing) t += ` · ${dc} draft${dc > 1 ? 's' : ''}`;
-  p.textContent = t; p.className = cls;
+  if (S.newVer) { t = `⟳ Update to v${S.newVer}`; cls = 'pill warn'; }
+  p.textContent = t + (S.newVer ? '' : ` · v${APPV}`); p.className = cls;
   updateDraftBar();
 }
-addEventListener('online', () => { updatePill(); runSync(); });
+addEventListener('online', () => { updatePill(); runSync(); checkAppUpdate(); });
+/* phones and tablets left open for days keep running old code: look for a newer version and switch to it
+   when nobody is in the middle of something, otherwise the sync pill turns into an “Update” button */
+const verNewer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+let _updAt = 0;
+async function checkAppUpdate(force) {
+  if (!navigator.onLine || (!force && Date.now() - _updAt < 5 * 60000)) return; _updAt = Date.now();
+  try {
+    const ac = new AbortController(), tm = setTimeout(() => ac.abort(), 10000);
+    const r = await fetch('sw.js?check=' + Date.now(), { cache: 'no-store', signal: ac.signal }).finally(() => clearTimeout(tm)); if (!r.ok) return;
+    const m = (await r.text()).match(/knf-v(\d+\.\d+)\.\d+/); if (!m || !verNewer(m[1], APPV)) return;
+    S.newVer = m[1]; updatePill();
+    try { (await navigator.serviceWorker?.getRegistration())?.update(); } catch (e) { }
+    const busy = S.formDirty || scanStream || document.querySelector('.modal') || S.syncing || /^#\/(new|edit|fix|closeout|window)\//.test(location.hash);
+    if (!busy && sessionStorage.getItem('knf-upd') !== m[1]) { sessionStorage.setItem('knf-upd', m[1]); toast(`Updating the app to v${m[1]}…`); setTimeout(() => location.reload(), 1200); }
+  } catch (e) { }
+}
 addEventListener('offline', updatePill);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) runSync(); });
 setInterval(() => { if (pending() || Date.now() % 5 === 0) runSync(); }, 60000);
@@ -1069,6 +1087,10 @@ function showMsgs(form, { errs, warns }, quiet) {
 function sanity(tbl, d, rec, v) {
   const { errs, warns } = v;
   if (tbl === 'levels') for (const c of CORNERS) { const t = num(d['top_' + c]), b = num(d['bot_' + c]); if (t != null && b != null && b < t) errs._corners = `${cornerName(c)}: bottom is above the top`; }
+  if (tbl === 'levels' && !errs._corners) {
+    const flat = CORNERS.filter(c => { const t = num(d['top_' + c]), b = num(d['bot_' + c]); return t != null && b != null && b === t; });
+    if (flat.length) warns._corners = `${flat.map(cornerName).join(', ')}: bottom is the same as the top, so nothing was dug there. Check the bottom row is this level’s floor (deeper numbers).`;
+  }
   if (tbl === 'excavations' && isUnit(d) && d.unit_ew !== undefined) { const L = unitLayout(d); if (L.err) errs[L.field || 'su_size'] = L.err; }
   if (d.date && /^\d{4}-\d{2}-\d{2}$/.test(d.date) && d.date > today()) errs.date = 'Date is in the future';
   for (const [c, w] of [['cnt', 'wt'], ['cnt', 'weight']]) if (num(d[c]) > 0 && d[w] === 0) errs[w] = 'Weight 0 with a count: leave blank if not weighed';
@@ -2590,7 +2612,21 @@ function viewClosed(id, su) {
     ${ovr ? `<div class="check"><b>Closed with fewer than two sterile levels:</b> ${esc(ovr)}</div>` : ''}
     ${su && stillOpen.length ? `<div class="check">Still open in ${esc(nm)}: ${stillOpen.map(s => esc(s.data.letter)).join(', ')}</div>` : ''}
     ${su && !stillOpen.length ? `<div class="check okc">Every subunit of ${esc(nm)} is closed. Close out the unit next (final depth, photos, corner shots).</div>` : ''}
+    ${unit && su ? floorNowHTML(e) : ''}
     <div class="btns" style="margin-top:12px">${btns}</div>`;
+  $('#app').querySelectorAll('[data-pk]').forEach(inp => inp.onchange = async () => { const f = [...inp.files]; if (f.length) { await addPhotoFiles(e, f, inp.dataset.pk); viewClosed(id, su); } });
+}
+/* the floor is open now: ask for the floor and wall photos and the drawings before anyone backfills */
+function floorNowHTML(e) {
+  const ph = unitPhotoState(e), draws = Array.isArray(e.data.drawings) && e.data.drawings.length > 0;
+  const tick = v => `<span style="color:${v ? 'var(--ok)' : 'var(--bad)'};font-weight:700">${v ? '✓' : '✗'}</span>`;
+  const btn = (kind, label) => `<label class="btn sm">📷 ${esc(label)}<input type="file" accept="image/*" capture="environment" hidden data-pk="${esc(kind)}"></label>`;
+  if (ph.floor && ph.walls.length >= 2 && ph.drawing && draws) return '<div class="check okc">Floor photo, wall profiles and drawings are done ✓</div>';
+  return `<div class="card" style="margin-top:10px;border:2px solid var(--warn)"><b>Before you backfill or move on:</b> the floor is open now
+    <div style="margin-top:6px">${tick(ph.floor)} Floor photo ${ph.floor ? '' : btn('Floor (final)', 'Floor')}</div>
+    <div style="margin-top:6px">${tick(ph.walls.length >= 2)} Wall profiles (at least two walls${ph.walls.length ? ': ' + esc(ph.walls.join(', ').replace(/Wall profile – /g, '')) : ''}) ${ph.walls.length >= 2 ? '' : WALL_KINDS.filter(w => !ph.walls.includes(w)).map(w => btn(w, w.replace('Wall profile – ', '') + ' wall')).join(' ')}</div>
+    <div style="margin-top:6px">${tick(ph.drawing)} Photo of the field drawing ${ph.drawing ? '' : btn('Field drawing', 'Drawing')}</div>
+    <div style="margin-top:6px">${tick(!!draws)} Drawings listed on the unit form ${draws ? '' : `<a class="btn sm sec" href="#/closeout/${e.id}">List them</a>`}</div></div>`;
 }
 
 /* ---- closing out a whole unit: one screen that checks everything and fixes what it can ---- */
@@ -5429,7 +5465,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.91';
+const APPV = '1.92';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
@@ -5467,8 +5503,10 @@ try { new PerformanceObserver(l => l.getEntries().forEach(x => { if (x.duration 
   if (S.session && !S.session.expired && navigator.onLine) await Promise.race([refreshProfile(), new Promise(r => setTimeout(r, 6000))]);
   runSync();
   // a phone left open all afternoon still gets the other phones' records: every 5 minutes while on screen, and on coming back
-  setInterval(() => { if (document.visibilityState === 'visible' && !S.formDirty) runSync(); }, 5 * 60000);
+  setInterval(() => { if (document.visibilityState === 'visible' && !S.formDirty) runSync(); checkAppUpdate(); }, 5 * 60000);
+  setTimeout(() => checkAppUpdate(true), 3000);
   addEventListener('online', () => runSync());
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkAppUpdate(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && (!S.lastSync || Date.now() - Date.parse(S.lastSync) > 2 * 60000)) runSync(); });
 })();
 </script>
