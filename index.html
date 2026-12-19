@@ -374,6 +374,7 @@ function compute(tbl, d, ctx) {
 async function save(rec) {
   rec.updated_at = now(); rec.updated_by = me(); rec.dirty = 1;
   if (rec.data && typeof rec.data === 'object') rec.data._appv = APPV;   // shows which devices are behind
+  if (rec.tbl === 'levels' && rec.data?.bag_qr && live('bags').some(b => b.parent === rec.id && b.data.qr === rec.data.bag_qr)) { const d = { ...rec.data }; delete d.bag_qr; rec.data = d; }
   if (!rec.created_at) { rec.created_at = rec.updated_at; rec.created_by = me(); rec.created_uid = S.session?.uid || null; if (S.device && rec.data && !rec.data._dev) rec.data._dev = S.device; }
   S.recs.set(rec.id, rec);
   await CORE.putRec(rec);
@@ -1072,7 +1073,10 @@ function validate(tbl, d, rec) {
     const used = live(tbl === 'boxes' ? 'boxes' : 'bags').find(r => r.data.qr === pc && r.id !== rec?.id && !(tbl === 'levels' && r.parent === rec?.id));   // a level's own bag is not a clash
     if (used) errs[f.k] = `Label already used: ${TABLES[used.tbl].title(used.data)} at ${get(used.site)?.data.sitename || ''}`;
   }
-  if (tbl === 'bags' && sib('bag_no', live('bags').filter(r => r.site === rec.site)).length) errs.bag_no = 'Bag no. already used at this site';
+  if (tbl === 'bags' && sib('bag_no', live('bags').filter(r => r.site === rec.site)).length) {
+    const was = rec?.id && get(rec.id)?.data.bag_no;   // an older bag that already shared its number can still be saved
+    if (rec?.created_at && String(was) === String(d.bag_no)) warns.bag_no = 'Another bag at this site has the same number'; else errs.bag_no = 'Bag no. already used at this site';
+  }
   if ((tbl === 'lithic_tools' || tbl === 'exotic_lithics')) {
     const m = d.material_class || d.raw_material || '', basis = d.sourcing_basis || '';
     const named = /(Eagle Hill|Edwards|Boone|Burlington|Dover|Dongola|Fort Hood|Pedernales|Tallahatta)/i.test(m);
@@ -1390,7 +1394,8 @@ function statusBadge(r) {
   return st === 'draft' ? '<span class="unfinlabel" title="Not finished: NOT sent to the project">UNFINISHED</span>' : st === 'open' ? '<span class="badge" title="Excavation in progress">open</span>' : st === 'planned' ? '<span class="badge planned" title="Planned, not dug yet">planned</span>' : '';
 }
 /* drafts and anything under a draft never upload */
-function isDraftChain(r) { let x = r; for (let i = 0; x && i < 6; i++) { if (x.data?._status === 'draft') return true; x = x.parent ? S.recs.get(x.parent) : null; } return false; }
+function isDraftChain(r) { if (r.tbl === 'photos' && r.parent && !S.recs.get(r.parent)) return true;   // a photo taken on a form that was never saved stays on this device
+  let x = r; for (let i = 0; x && i < 6; i++) { if (x.data?._status === 'draft') return true; x = x.parent ? S.recs.get(x.parent) : null; } return false; }
 
 /* ---- photos ---- */
 async function resizeImage(file, max = 2400) {
@@ -5478,7 +5483,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.95';
+const APPV = '1.97';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
@@ -5512,6 +5517,8 @@ try { new PerformanceObserver(l => l.getEntries().forEach(x => { if (x.duration 
     }).catch(() => { });
     navigator.serviceWorker.addEventListener('message', async e => { if (e.data?.type === 'synced') { await reload(); updatePill(); } });
   }
+  // photos taken on a form that was never saved: delete them after 12 hours
+  for (const p of [...S.recs.values()].filter(r => r.tbl === 'photos' && !r.deleted && r.parent && !S.recs.get(r.parent) && r.data?._dev?.id === S.device?.id && Date.now() - Date.parse(r.created_at || 0) > 12 * 3600e3)) { p.deleted = 1; await save(p); }
   if (draftCount()) setTimeout(async () => { if (await ask(`⚠ ${draftCount()} UNFINISHED record(s) on this device are NOT sent to the project. Finish them now?`, 'Show me', 'Later')) location.hash = '#/drafts'; }, 600);
   if (S.session && !S.session.expired && navigator.onLine) await Promise.race([refreshProfile(), new Promise(r => setTimeout(r, 6000))]);
   runSync();
