@@ -3798,6 +3798,11 @@ async function dcScanBags() {
     if (S.dc.scanned.some(x => x.code === code)) { scanFeedback('bad'); toast(`${code} was already scanned`); continue; }
     let c = dcClassify(S.dc, code); const st = itemState(code);
     if (!c.b && canSyncNow()) { toast(`${code} isn’t on this phone yet: getting the latest from the server…`); if (await dcFreshen(true)) c = dcClassify(S.dc, code); }
+    // a bag waiting to be boxed at a site that wasn't ticked (worked today, synced late): add that site to the check instead of calling the bag extra
+    if (c.b && !c.ok && outstanding(c.b) && !S.dc.sites.includes(c.b.site)) {
+      S.dc.sites.push(c.b.site); S.dc.expected = dcExpected(S.dc); await saveDC();
+      toast(`Added ${get(c.b.site)?.data.sitename || 'that site'} to the check`); c = dcClassify(S.dc, code);
+    }
     await custodyEvent(code, 'bag', 'Placed in box', { from_person: st.holder, box_qr: S.dc.box, location: 'Box ' + S.dc.box, notes: 'End-of-day bag check' });
     S.dc.scanned.push({ code, box: S.dc.box, time: now() }); await saveDC();
     scanFeedback(c.ok ? 'ok' : 'bad');
@@ -5470,7 +5475,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.93';
+const APPV = '1.94';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
