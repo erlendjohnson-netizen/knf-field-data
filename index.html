@@ -993,7 +993,12 @@ function unitPhotoState(e) {
   const k = photosOf(e.id).map(p => p.data.kind);
   const walls = WALL_KINDS.filter(w => k.includes(w)); if (k.includes('Profile') && walls.length < 2) walls.push('Profile');
   return { overview: k.includes('Pre-excavation') || k.includes('Overview'),   // photos taken before the rename were called “Overview”
-    walls, floor: k.includes('Floor (final)') || k.includes('Plan view'), drawing: k.includes('Field drawing') };
+    walls, floor: k.includes('Floor (final)') || k.includes('Plan view') || finalLevelFloors(e), drawing: k.includes('Field drawing') };
+}
+// the floor photo of each subunit's last level is the unit floor photo too
+function finalLevelFloors(e) {
+  const subs = subsOf(e.id); if (!subs.length) return false;
+  return subs.every(s => { const t = suLevels(e.id, s.data.letter).find(l => l.data.terminal_level); return t && photosOf(t.id).some(p => /Level floor|Floor/i.test(p.data.kind || '')); });
 }
 const suLevels = (excId, letter) => kids(excId, 'levels').filter(l => String(l.data.excavation_unit).toUpperCase() === String(letter).toUpperCase());
 /* a window's levels carry on below its parent subunit's, so they count together for "two sterile levels" */
@@ -5465,7 +5470,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.92';
+const APPV = '1.93';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
