@@ -3845,12 +3845,15 @@ async function viewDayCheck() {
   const syncNote = `<div class="check">Before you start, have <b>every crew phone and tablet sync</b> (the pill at the top turns green). Bags on a device that hasn’t synced show up here as <b>extra</b>, and their levels can’t be checked. This device: last sync ${esc(last)}${pend ? `, <b>${pend} record${pend > 1 ? 's' : ''} waiting to upload</b>` : ''}. <button class="btn sm" id="dcsync">⟳ Sync now</button></div>`;
   if (!S.dc) {
     const bags = live('bags').filter(outstanding), bySite = groupBy(bags.map(b => ({ site: b.site, b })), 'site');
+    // every site worked today is ticked, even before its bags have reached this phone
+    const t0 = today();
+    live('excavations').concat(live('levels'), live('bags')).forEach(r => { if (r.site && r.created_at && localDay(r.created_at) === t0 && get(r.site) && !bySite[r.site]) bySite[r.site] = []; });
     const past = live('daychecks').sort((a, b) => (a.data.date < b.data.date ? 1 : -1)).slice(0, 15);
     $('#app').innerHTML = `<h2>End-of-day bag check</h2>
       <div class="help">Scan the box, then every bag going into it. The app checks the bags against everything bagged at the chosen sites that isn’t in a box yet, and makes a report of missing bags (and whose they are) and any extra labels.</div>
       ${syncNote}
       <div class="card"><b>Sites to check</b> <span class="help">(bags not yet in a box or at the lab)</span>
-        ${Object.keys(bySite).length ? Object.entries(bySite).map(([sid, l]) => `<label class="dcsite"><input type="checkbox" value="${sid}" checked> <b>${esc(get(sid)?.data.sitename || '?')}</b> · ${l.length} bag${l.length > 1 ? 's' : ''} expected</label>`).join('') : '<div class="empty">No bags waiting to be boxed on this device. Sync first, or there is nothing to check.</div>'}
+        ${Object.keys(bySite).length ? Object.entries(bySite).map(([sid, l]) => `<label class="dcsite"><input type="checkbox" value="${sid}" checked> <b>${esc(get(sid)?.data.sitename || '?')}</b> · ${l.length ? `${l.length} bag${l.length > 1 ? 's' : ''} expected` : '<span class="help">worked today, no bags on this phone yet (sync, or none were bagged)</span>'}</label>`).join('') : '<div class="empty">No bags waiting to be boxed on this device. Sync first, or there is nothing to check.</div>'}
         <div class="btns"><button class="btn big" id="dcstart">▣ Start: scan the box</button></div></div>
       ${reportButtons(today())}
       <h3>Past checks</h3><div class="list">${past.map(r => rowHTML(r, `<small>${esc(r.data.checked_by || '')} · ${r.data.scanned_n ?? 0} scanned · ${r.data.missing_n ?? 0} missing · ${r.data.extra_n ?? 0} extra</small>`)).join('') || '<div class="empty">None yet</div>'}</div>`;
@@ -5475,7 +5478,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.94';
+const APPV = '1.95';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
