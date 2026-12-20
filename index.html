@@ -3718,7 +3718,7 @@ function bagInfo(b) {
   return {
     code: b.data.qr, site: site?.data.sitename || '?', exc: ex ? (ex.data.excavation_name || ex.data.excavationid || '') : '',
     level: lv ? `EU ${lv.data.excavation_unit || 'A'} L${lv.data.levelno ?? '?'}` : '', depth: lv ? `${lv.data.top_cm ?? '?'}–${lv.data.bgscm ?? '?'} cm` : '',
-    contents: b.data.contents || '', date: b.data.date || (b.created_at || '').slice(0, 10), by: b.created_by || '?', crew: ex?.data.crew || '',
+    contents: b.data.contents || '', note: b.data.notes || '', date: b.data.date || (b.created_at || '').slice(0, 10), by: b.created_by || '?', crew: ex?.data.crew || '',
   };
 }
 const bagWhere = i => `${i.site} · ${i.exc} · ${i.level}${i.depth ? ' (' + i.depth + ')' : ''}`;
@@ -3824,7 +3824,7 @@ async function dcScanBags() {
 function missingHTML(missing, canMark) {
   if (!missing.length) return '<div class="check okc">No bags missing ✓</div>';
   return Object.entries(groupBy(missing, 'by')).map(([who, l]) => `<div class="card dcgroup"><b>${esc(who)}</b> · ${l.length} bag${l.length > 1 ? 's' : ''}
-    <ul>${l.map(i => `<li><b>${esc(i.code)}</b> · ${esc(bagWhere(i))} · ${esc(i.contents)} · bagged ${esc(i.date)}${i.crew ? ` <span class="help">(crew: ${esc(i.crew)})</span>` : ''}${canMark ? ` <button class="btn sm sec" data-found="${esc(i.code)}">✓ It’s here (label missing / unreadable)</button>` : ''}</li>`).join('')}</ul></div>`).join('')
+    <ul>${l.map(i => `<li><b>${esc(i.code)}</b> · ${esc(bagWhere(i))} · ${esc(i.contents)} · bagged ${esc(i.date)}${i.note ? ` <span class="help">(note: ${esc(i.note)})</span>` : ''}${i.crew ? ` <span class="help">(crew: ${esc(i.crew)})</span>` : ''}${canMark ? ` <button class="btn sm sec" data-found="${esc(i.code)}">✓ It’s here (label missing / unreadable)</button>` : ''}</li>`).join('')}</ul></div>`).join('')
     + (canMark ? '<div class="help">Found a bag whose QR fell off or won’t scan? Match the writing on the bag to the list and tap “It’s here”. Then attach a new label from the bag’s page.</div>' : '');
 }
 function extrasHTML(extras) {
@@ -3928,7 +3928,7 @@ function viewDayReport(r) {
     <div class="help">Checked by <b>${esc(d.checked_by)}</b> · ${esc(new Date(d.started || r.created_at).toLocaleTimeString())}–${esc(new Date(d.finished || r.created_at).toLocaleTimeString())} · sites ${esc(d.sites || '—')} · boxes ${esc(d.boxes || '—')}</div>
     <div class="dcstats"><div><b>${d.expected_n}</b>expected</div><div class="ok"><b>${d.scanned_n}</b>scanned</div><div class="${d.missing_n ? 'bad' : 'ok'}"><b>${d.missing_n}</b>missing</div><div class="${d.extra_n ? 'warn' : ''}"><b>${d.extra_n}</b>extra</div></div>
     <h3>Missing bags, by who bagged them</h3>
-    ${now2.length ? Object.entries(groupBy(now2, 'by')).map(([w, l]) => `<div class="card dcgroup"><b>${esc(w)}</b> · ${l.length} bag${l.length > 1 ? 's' : ''}<ul>${l.map(i => `<li><b>${esc(i.code)}</b> · ${esc(bagWhere(i))} · ${esc(i.contents)} · bagged ${esc(i.date)}${i.crew ? ` <span class="help">(crew: ${esc(i.crew)})</span>` : ''}${i.found ? ` <span class="badge pos">found since: ${esc(i.found)}</span>` : ''}</li>`).join('')}</ul></div>`).join('') : '<div class="check okc">No bags missing ✓</div>'}
+    ${now2.length ? Object.entries(groupBy(now2, 'by')).map(([w, l]) => `<div class="card dcgroup"><b>${esc(w)}</b> · ${l.length} bag${l.length > 1 ? 's' : ''}<ul>${l.map(i => `<li><b>${esc(i.code)}</b> · ${esc(bagWhere(i))} · ${esc(i.contents)} · bagged ${esc(i.date)}${i.note ? ` <span class="help">(note: ${esc(i.note)})</span>` : ''}${i.crew ? ` <span class="help">(crew: ${esc(i.crew)})</span>` : ''}${i.found ? ` <span class="badge pos">found since: ${esc(i.found)}</span>` : ''}</li>`).join('')}</ul></div>`).join('') : '<div class="check okc">No bags missing ✓</div>'}
     <h3>Extra labels</h3>
     ${ext2.length ? `<ul class="card dcgroup">${ext2.map(x => `<li><b>${esc(x.code)}</b> (box ${esc(x.box)}): ${esc(x.why)}${x.now ? ` <span class="badge pos">${esc(x.now)}</span>` : ''}</li>`).join('')}</ul>` : '<div class="check okc">No extra labels ✓</div>'}
     <h3>Scanned, by box</h3>
@@ -4220,6 +4220,7 @@ async function viewScan(code) {
         ${st.box ? (() => { const bs = itemState(st.box); return `<div><span>Where (with its box)</span><br><b>${esc(bs.location || boxRec?.data.location || '—')}</b>${bs.last ? ` <span class="help">· ${esc(bs.last.data.action.toLowerCase())} ${esc(new Date(bs.last.data.time).toLocaleDateString())}</span>` : ''}</div>`; })() : `<div><span>Now held by</span><br><b>${esc(st.holder || '—')}</b>${st.location ? ' · ' + esc(st.location) : ''}</div>`}
         <div><span>Box</span><br>${st.box ? `<a href="#/scan/${esc(st.box)}">${esc(boxRec ? TABLES.boxes.title(boxRec.data) : st.box)}</a>` : 'not boxed'}</div>
       </div>
+      <div class="card"><div class="f"><label for="bgnote">Note about this bag <span class="help">(errors, wrong writing on the bag, damage…)</span></label><textarea id="bgnote" rows="2">${esc(bag.data.notes || '')}</textarea></div><div class="btns"><button class="btn sm" id="bgnotesave">Save note</button></div></div>
       ${code.startsWith('N-') ? '<div class="check">This bag was recorded <b>without a QR label</b>. Staple a new label on and press “Attach / replace QR label”.</div>' : ''}
       ${actions([['lab', 'Lab entry for this bag', ''], ['relabel', code.startsWith('N-') ? '🏷 Attach QR label' : '🏷 Replace lost / damaged label'], ['give', 'Hand over / transfer'], ['recv', 'Received at lab'], st.box ? ['unbox', 'Remove from box'] : ['box', 'Put in a box'], ['out', 'Check out for analysis'], ['ret', 'Return to storage'], ['edit', 'Edit bag']])}
       ${histHTML}`;
@@ -4263,6 +4264,7 @@ async function viewScan(code) {
   }
   const item = bag ? 'bag' : 'box';
   $('#undomv') && ($('#undomv').onclick = async () => { if (await undoConsolidate(S.lastMove.batch)) viewScan(code); });
+  $('#bgnotesave') && ($('#bgnotesave').onclick = async () => { const b = live('bags').find(x => x.data.qr === code); if (!b) return; b.data = { ...b.data, notes: $('#bgnote').value.trim() }; await save(b); toast('Note saved ✓'); runSync(); });
   $('#app').querySelectorAll('[data-act]').forEach(b => b.onclick = async () => {
     const a = b.dataset.act;
     if (a === 'moveall') { const to = await pickDestBox(code); if (to && await consolidateBoxes([code], to)) location.hash = '#/scan/' + to; return; }
@@ -5483,7 +5485,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.97';
+const APPV = '1.98';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
