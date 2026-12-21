@@ -2170,7 +2170,7 @@ function viewLevel(l) {
     ${d.feature && !featuresOfLevel(l).length ? `<div class="unfinbox"><b class="t">🕳 Feature ticked, but no feature form yet</b><div class="btns"><a class="btn" href="#/new/features/${l.parent}?lv=${l.id}">Record the feature</a></div></div>` : ''}
     ${live('samples').filter(x => x.data.level_id === l.id).length ? `<h3>Samples</h3><div class="list">${live('samples').filter(x => x.data.level_id === l.id).map(x => rowHTML(x, `<small>${esc(x.data.qr || '')} · ${esc(x.data.sample_context || '')}</small>`)).join('')}</div>` : ''}
     ${featuresOfLevel(l).length ? `<h3>Features</h3><div class="list">${featuresOfLevel(l).map(f => rowHTML(f)).join('')}</div>` : ''}
-    <div class="btns"><a class="btn sec" href="#/edit/${l.id}">Edit level</a><a class="btn" href="#/new/bags/${l.id}">+ Bag</a>
+    <div class="btns"><a class="btn sec" href="#/edit/${l.id}">Edit level</a><button class="btn" id="lvaddbag">🏷 Add a bag (scan label)</button>
       <a class="btn sec" href="#/new/features/${l.parent}?lv=${l.id}">+ Feature</a><a class="btn sec" href="#/new/samples/${l.parent}?lv=${l.id}">+ Sample</a>
       <a class="btn sec" href="#/new/levels/${l.parent}">+ Next level</a></div>
     ${l.data._status === 'draft' ? '' : checklistHTML(l)}
@@ -2179,6 +2179,15 @@ function viewLevel(l) {
     ${labSection(l)}`;
   bindPhotos($('[data-photos]'), l, () => { const c = $('#cl'); if (c) c.outerHTML = checklistHTML(l); const u = $('#app .unfinbox'); if (u && l.data._status === 'draft') { u.outerHTML = unfinishedBox(l); bindFinish(l); } });
   bindFinish(l);
+  // artifacts brought back later, a second bag, a wall fall lot…: scan a label onto any level, open or closed
+  $('#lvaddbag').onclick = async () => {
+    const bags = await bagPrompt(l, l.data, { add: true }); if (!bags) return;
+    for (const b of bags) await createBag(l, b.code, b.contents, b);
+    if (!l.data.artifacts) { l.data = { ...l.data, artifacts: 1 }; l.data._missing = completeness(l, l.data); await save(l); }
+    const e = get(l.parent);
+    if (e) { const nd = { ...e.data }; if (!isUnit(nd) && !nd.positive) nd.positive = 1; nd._missing = completeness(e, nd); e.data = nd; await save(e); }
+    toast(`${bags.length} bag${bags.length > 1 ? 's' : ''} added to ${TABLES.levels.title(l.data)} ✓`); runSync(); viewLevel(l);
+  };
 }
 function viewLab() {
   setTitle('Lab entry');
@@ -3355,18 +3364,18 @@ const appBase = () => location.protocol.startsWith('http') ? location.href.split
 const labelText = code => appBase() ? `${appBase()}#/scan/${code}` : code;
 
 /* After Finish on a level with artifacts: scan the bag label(s) and link them to the level */
-function bagPrompt(level, d) {
+function bagPrompt(level, d, o = {}) {
   return new Promise(resolve => {
     const lid = d.levelid || '', exc = get(level.parent), site = get(level.site);
     const bags = [], opts = c => LISTS.bag_contents.map(x => `<option ${x === c ? 'selected' : ''}>${esc(x)}</option>`).join('');
     const m = document.createElement('div'); m.className = 'modal';
-    m.innerHTML = `<div class="card bagprompt" style="max-width:480px"><b class="t">🏷 Artifacts recorded: bag this level</b>
+    m.innerHTML = `<div class="card bagprompt" style="max-width:480px"><b class="t">${o.add ? '🏷 Add a bag to this level' : '🏷 Artifacts recorded: bag this level'}</b>
       <p style="margin:6px 0">Scan the QR label on the bag. The bag is then linked to this level and its custody starts.</p>
       <div class="baglevel"><small>Write on the bag as a backup</small><b>${esc(site?.data.sitename || '')} · ${esc(exc?.data.excavation_name || exc?.data.excavationid || '')}</b><br>EU ${esc(d.excavation_unit || 'A')} · Level ${esc(d.levelno ?? '?')} · ${esc(d.top_cm ?? '?')}–${esc(d.bgscm ?? '?')} cmbs${lid ? ` · ID ${esc(lid)}` : ''}</div>
       <div id="bplist"></div><div class="help" id="bpmsg"></div>
       <div class="btns"><button class="btn big" id="bpscan">📷 Scan bag label</button><button class="btn sec" id="bpnone">✍ No QR label for this bag</button></div>
       <div class="help">The code under the QR can also be typed in the camera window. No label at all? Record the bag by hand and attach a QR later from the bag’s page.</div>
-      <div class="btns" style="justify-content:flex-end"><button class="btn sec" id="bpx">Back to the form</button><button class="btn" id="bpok" disabled>Finish level ✓</button></div></div>`;
+      <div class="btns" style="justify-content:flex-end"><button class="btn sec" id="bpx">${o.add ? 'Cancel' : 'Back to the form'}</button><button class="btn" id="bpok" disabled>${o.add ? 'Add bag ✓' : 'Finish level ✓'}</button></div></div>`;
     document.body.append(m);
     const draw = () => {
       $('#bplist', m).innerHTML = bags.map((b, i) => `<div class="bagrow"><b>✓ ${esc(b.code)}</b>${b.code.startsWith('N-') ? '<span class="badge nogps">no label: write this code on the bag</span>' : ''}<button class="btn sm sec" data-rm="${i}" style="margin-left:auto">✕</button></div><div class="bagsel"><select data-i="${i}">${opts(b.contents)}</select><select data-lot="${i}" title="Lot">${LISTS.bag_lot.map(x => `<option ${x === (b.lot || LOT_LEVEL) ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>${/Wall/.test(b.lot || '') ? `<select data-wall="${i}"><option value="">Which wall?</option>${LISTS.walls.map(x => `<option ${x === b.wall ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>` : ''}</div>`).join('');
@@ -3386,7 +3395,7 @@ function bagPrompt(level, d) {
     m.addEventListener('click', e => { const i = e.target.dataset.rm; if (i != null) { bags.splice(+i, 1); draw(); } });
     $('#bpscan', m).onclick = scan;
     $('#bpnone', m).onclick = () => { bags.push({ code: newCode('N'), contents: bags.length && d.special_find ? 'Special find' : 'Prehistoric artifacts' }); draw(); };
-    $('#bpx', m).onclick = () => { m.remove(); toast('Level NOT finished: it still needs its bag label'); resolve(null); };
+    $('#bpx', m).onclick = () => { m.remove(); if (!o.add) toast('Level NOT finished: it still needs its bag label'); resolve(null); };
     $('#bpok', m).onclick = () => { m.remove(); resolve(bags); };
     draw(); scan(); // go straight to the camera
   });
@@ -5488,7 +5497,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.99';
+const APPV = '2.00';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
