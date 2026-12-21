@@ -32,6 +32,8 @@ const LISTS = {
   sample_context: ['Level fill', 'Feature fill', 'Level floor', 'Wall profile / column', 'Other'],
   sample_material: ['Charcoal', 'Wood', 'Nutshell', 'Seed', 'Bone', 'Pottery residue', 'Sediment', 'Other'],
   osl_collection: ['Core (tube)', 'Bag (dark sample)'],
+  bag_lot: ['Level (in place)', 'Wall fall', 'Wall / floor cleaning'],
+  walls: ['North', 'South', 'East', 'West', 'More than one'],
   bag_contents: ['Prehistoric artifacts', 'Special find', 'Soil sample', 'Carbon sample', 'Diagnostic lithics', 'Diagnostic ceramics', 'Ground stone', 'Historic artifacts', 'Mixed artifacts', 'Lithics', 'Ceramics', 'FCR', 'Bone', 'Charcoal', 'Sample', 'Other'],
   // lithics
   tool_type: ['Biface (Hafted)', 'Biface (Unhafted)', 'Biface Fragment', 'Biface Preform', 'Scraper', 'Drill',
@@ -187,11 +189,13 @@ const TABLES = {
   },
   bags: {
     label: 'Bag', plural: 'Bags', parent: 'levels', mode: 'field', legacy: null,
-    title: r => `Bag ${r.bag_no ?? '?'} · ${r.contents || ''}`,
+    title: r => `Bag ${r.bag_no ?? '?'} · ${r.contents || ''}${r.lot && r.lot !== 'Level (in place)' ? ` · ${r.lot}${r.wall ? ' (' + r.wall + ' wall)' : ''}` : ''}`,
     fields: [
       { k: 'qr', l: 'Bag label (QR)', t: 'qr', req: 1, w: 2 },
       { k: 'bag_no', l: 'Bag / FS no.', t: 'text', req: 1, help: 'Tablet letter + number (e.g. G-12): each phone or tablet has its own letter, so two of them can never give out the same number.' },
       { k: 'contents', l: 'Contents', t: 'select', o: 'bag_contents' },
+      { k: 'lot', l: 'Lot', t: 'select', o: 'bag_lot', help: 'Wall fall or cleaning: artifacts that fell or were scraped from the walls or floor, not dug in place in this level.' },
+      { k: 'wall', l: 'Which wall', t: 'select', o: 'walls', show: r => /Wall/.test(r.lot || '') },
       { k: 'field_count', l: 'Count (field)', t: 'int' },
       { k: 'date', l: 'Date', t: 'date' },
       { k: 'notes', l: 'Notes', t: 'text', w: 2 },

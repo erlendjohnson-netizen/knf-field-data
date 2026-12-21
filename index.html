@@ -71,7 +71,7 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--acc);outline-off
 .bagprompt b.t{font-size:18px;display:block;color:#CE181E}
 .baglevel{border:2px dashed #CE181E;border-radius:10px;padding:8px 10px;margin:8px 0;font-size:15px}
 .baglevel small{display:block;color:var(--mut,#666);font-size:12px}
-.bagrow{display:flex;gap:8px;align-items:center;margin:6px 0}.bagrow b{white-space:nowrap;color:var(--ok)}.bagrow select{flex:1;min-height:36px}
+.bagrow{display:flex;gap:8px;align-items:center;margin:6px 0 2px;flex-wrap:wrap}.bagsel{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px}.bagsel select{flex:1 1 30%;min-width:0}.bagrow b{white-space:nowrap;color:var(--ok)}.bagrow select{flex:1;min-height:36px}
 .btn.big{width:100%;min-height:56px;font-size:18px}
 table.cat{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}table.cat th,table.cat td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left}
 .tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:10px}
@@ -1340,7 +1340,7 @@ async function finishNow(rec) {
   let miss = completeness(rec, d), st = statusFor(rec, d, miss);
   if (!Object.keys(v.errs).length && rec.tbl === 'levels' && miss.includes(BAG_MISS) && miss.every(x => isAfter(x))) {
     const bags = await bagPrompt(rec, d); if (!bags) return;
-    for (const b of bags) await createBag(rec, b.code, b.contents);
+    for (const b of bags) await createBag(rec, b.code, b.contents, b);
     miss = completeness(rec, d); st = statusFor(rec, d, miss);
   }
   if (Object.keys(v.errs).length || st === 'draft') { location.hash = '#/edit/' + rec.id; toast('Fill in the missing items, then press Finish'); return; }
@@ -1819,7 +1819,7 @@ function formView(rec, isNew, opts = {}) {
     let miss = completeness(rec, nd), st = statusFor(rec, nd, miss), extraBags = [];
     if (mode === 'finish' && rec.tbl === 'levels' && miss.includes(BAG_MISS) && miss.every(x => isAfter(x))) {
       const bags = await bagPrompt(rec, nd); if (!bags) return;
-      nd.bag_qr = bags[0].code; nd._bag_contents = bags[0].contents; extraBags = bags.slice(1);
+      nd.bag_qr = bags[0].code; nd._bag_contents = bags[0].contents; nd._bag_x = { lot: bags[0].lot, wall: bags[0].wall }; extraBags = bags.slice(1);
       miss = completeness(rec, nd); st = statusFor(rec, nd, miss);
     }
     let soilNew = [];
@@ -1857,7 +1857,7 @@ function formView(rec, isNew, opts = {}) {
     const startedNow = rec.tbl === 'excavations' && (isNew || nd.planned) && nd._status !== 'draft';
     if (rec.tbl === 'excavations' && nd.planned) { nd.planned = 0; nd.planned_dug = 1; }
     const unitCells = rec.tbl === 'excavations' && isNew && isUnit(nd) && mode !== 'draft' ? unitLayout(nd).cells : null;
-    const bagCode = nd.bag_qr, bagContents = nd._bag_contents; delete nd._bag_contents; fields.filter(f => f.virtual).forEach(f => delete nd[f.k]);
+    const bagCode = nd.bag_qr, bagContents = nd._bag_contents, bagX = nd._bag_x || {}; delete nd._bag_contents; delete nd._bag_x; fields.filter(f => f.virtual).forEach(f => delete nd[f.k]);
     if (isNew && rec.tbl === 'sites') {
       if (nd.record_kind === 'Previously recorded site') {
         const old = rec.id; rec.id = rec.site = await siteUUID(nd.sitename);
@@ -1871,8 +1871,8 @@ function formView(rec, isNew, opts = {}) {
       CORNERS.forEach(k => { const v = num(S._surf?.[c.letter]?.[k]); if (v != null) su.data['surf_' + k] = v; }); await save(su);
     }
     if (rec.tbl === 'excavations' && unitCells) { rec.data = compute('excavations', rec.data, { site: get(rec.site), self: rec }); await save(rec); }
-    if (rec.tbl === 'levels' && bagCode && !live('bags').some(b => b.data.qr === parseCode(bagCode))) await createBag(rec, parseCode(bagCode), bagContents);
-    for (const b of extraBags) await createBag(rec, b.code, b.contents);
+    if (rec.tbl === 'levels' && bagCode && !live('bags').some(b => b.data.qr === parseCode(bagCode))) await createBag(rec, parseCode(bagCode), bagContents, bagX);
+    for (const b of extraBags) await createBag(rec, b.code, b.contents, b);
     if (rec.tbl === 'bags' && isNew && nd.qr) await custodyEvent(nd.qr, 'bag', 'Collected in field', { location: get(rec.site)?.data.sitename || '' });
     if (rec.tbl === 'boxes' && isNew) await custodyEvent(nd.qr, 'box', 'Transferred', { location: nd.location, notes: 'Box registered' });
     S.formDirty = false;
@@ -2924,7 +2924,7 @@ function viewFixAll(id, qs) {
     app.querySelectorAll('[data-fph]').forEach(inp => inp.onchange = async () => { const f = [...inp.files]; if (!f.length) return; readAll(); await addPhotoFiles(get(inp.dataset.fph), f, inp.dataset.kind); draw(); });
     app.querySelectorAll('[data-same]').forEach(b => b.onclick = () => { readAll(); const p = get(b.dataset.prev).data, patch = st.data[b.dataset.same] ||= {}; patch.munsell = p.munsell || ''; patch.munsell2 = p.munsell2 || ''; patch.soil_texture = p.soil_texture || ''; patch.soil_change = 0; draw(); });
     app.querySelectorAll('[data-untick]').forEach(b => b.onclick = () => { readAll(); (st.data[id] ||= {})[b.dataset.untick] = 0; draw(); });
-    app.querySelectorAll('[data-bag]').forEach(b => b.onclick = async () => { readAll(); const l = get(b.dataset.bag), d = compute('levels', draftOf(l), { parentRec: e }); const bags = await bagPrompt(l, d); if (!bags) return draw(); for (const x of bags) await createBag(l, x.code, x.contents); (st.data[l.id] ||= {}).bag_qr = bags[0].code; draw(); });
+    app.querySelectorAll('[data-bag]').forEach(b => b.onclick = async () => { readAll(); const l = get(b.dataset.bag), d = compute('levels', draftOf(l), { parentRec: e }); const bags = await bagPrompt(l, d); if (!bags) return draw(); for (const x of bags) await createBag(l, x.code, x.contents, x); (st.data[l.id] ||= {}).bag_qr = bags[0].code; draw(); });
     app.querySelectorAll('[data-soil]').forEach(b => b.onclick = async () => { readAll(); const l = get(b.dataset.soil), kind = b.dataset.k, got = await soilPrompt(l, draftOf(l), kind); if (!got) return draw(); for (const x of got) await createSoilSample(l, x); (st.data[l.id] ||= {})[kind === 'soil' ? 'soil_qrs' : 'c14_qrs'] = got.map(x => x.code); draw(); });
     bindDepthFix(() => { readAll(); draw(); });
     $('#fxsave').onclick = saveAll;
@@ -3328,9 +3328,12 @@ async function custodyEvent(code, kind, action, extra = {}) {
   }
   return r;
 }
-async function createBag(level, code, contents) {
+const LOT_LEVEL = 'Level (in place)', isLot = d => !!d?.lot && d.lot !== LOT_LEVEL;
+const lotLabel = d => isLot(d) ? `${d.lot}${d.wall ? ' (' + d.wall + ' wall)' : ''}` : '';
+async function createBag(level, code, contents, x = {}) {
   const b = mk('bags', level.id, {});
   b.data = { qr: code, bag_no: nextBagNo(level.site), contents: contents || 'Prehistoric artifacts', date: today(), _status: 'complete', _missing: [] };
+  if (isLot(x)) { b.data.lot = x.lot; if (x.wall) b.data.wall = x.wall; }
   await save(b);
   await custodyEvent(code, 'bag', 'Collected in field', { location: get(level.site)?.data.sitename || '' });
   return b;
@@ -3366,7 +3369,7 @@ function bagPrompt(level, d) {
       <div class="btns" style="justify-content:flex-end"><button class="btn sec" id="bpx">Back to the form</button><button class="btn" id="bpok" disabled>Finish level ✓</button></div></div>`;
     document.body.append(m);
     const draw = () => {
-      $('#bplist', m).innerHTML = bags.map((b, i) => `<div class="bagrow"><b>✓ ${esc(b.code)}</b>${b.code.startsWith('N-') ? '<span class="badge nogps">no label: write this code on the bag</span>' : ''}<select data-i="${i}">${opts(b.contents)}</select><button class="btn sm sec" data-rm="${i}">✕</button></div>`).join('');
+      $('#bplist', m).innerHTML = bags.map((b, i) => `<div class="bagrow"><b>✓ ${esc(b.code)}</b>${b.code.startsWith('N-') ? '<span class="badge nogps">no label: write this code on the bag</span>' : ''}<button class="btn sm sec" data-rm="${i}" style="margin-left:auto">✕</button></div><div class="bagsel"><select data-i="${i}">${opts(b.contents)}</select><select data-lot="${i}" title="Lot">${LISTS.bag_lot.map(x => `<option ${x === (b.lot || LOT_LEVEL) ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>${/Wall/.test(b.lot || '') ? `<select data-wall="${i}"><option value="">Which wall?</option>${LISTS.walls.map(x => `<option ${x === b.wall ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>` : ''}</div>`).join('');
       $('#bpscan', m).textContent = bags.length ? '📷 Scan another bag (e.g. special find)' : '📷 Scan bag label';
       $('#bpscan', m).classList.toggle('sec', !!bags.length);
       $('#bpok', m).disabled = !bags.length;
@@ -3379,7 +3382,7 @@ function bagPrompt(level, d) {
       if (used || bags.some(b => b.code === code)) { msg.textContent = `${code} is already on ${used ? 'another bag (' + (get(used.parent) ? TABLES.levels.title(get(used.parent).data) : 'another level') + ')' : 'this list'}. Use a new label.`; return; }
       bags.push({ code, contents: bags.length && d.special_find ? 'Special find' : 'Prehistoric artifacts' }); draw();
     };
-    m.addEventListener('change', e => { const i = e.target.dataset.i; if (i != null) bags[+i].contents = e.target.value; });
+    m.addEventListener('change', e => { const t = e.target.dataset; if (t.i != null) bags[+t.i].contents = e.target.value; if (t.lot != null) { bags[+t.lot].lot = e.target.value; draw(); } if (t.wall != null) bags[+t.wall].wall = e.target.value; });
     m.addEventListener('click', e => { const i = e.target.dataset.rm; if (i != null) { bags.splice(+i, 1); draw(); } });
     $('#bpscan', m).onclick = scan;
     $('#bpnone', m).onclick = () => { bags.push({ code: newCode('N'), contents: bags.length && d.special_find ? 'Special find' : 'Prehistoric artifacts' }); draw(); };
@@ -3718,7 +3721,7 @@ function bagInfo(b) {
   return {
     code: b.data.qr, site: site?.data.sitename || '?', exc: ex ? (ex.data.excavation_name || ex.data.excavationid || '') : '',
     level: lv ? `EU ${lv.data.excavation_unit || 'A'} L${lv.data.levelno ?? '?'}` : '', depth: lv ? `${lv.data.top_cm ?? '?'}–${lv.data.bgscm ?? '?'} cm` : '',
-    contents: b.data.contents || '', note: b.data.notes || '', date: b.data.date || (b.created_at || '').slice(0, 10), by: b.created_by || '?', crew: ex?.data.crew || '',
+    contents: (b.data.contents || '') + (isLot(b.data) ? ' · ' + lotLabel(b.data) : ''), note: b.data.notes || '', date: b.data.date || (b.created_at || '').slice(0, 10), by: b.created_by || '?', crew: ex?.data.crew || '',
   };
 }
 const bagWhere = i => `${i.site} · ${i.exc} · ${i.level}${i.depth ? ' (' + i.depth + ')' : ''}`;
@@ -4216,7 +4219,7 @@ async function viewScan(code) {
       <div class="card kv">
         <div><span>Site</span><br><a href="#/site/${site?.id}">${esc(site?.data.sitename || '?')}</a></div>
         <div><span>Provenience</span><br>${ex ? `<a href="#/rec/${ex.id}">${esc(TABLES.excavations.title(ex.data))}</a>` : '?'} · ${lv ? `<a href="#/rec/${lv.id}">EU ${esc(lv.data.excavation_unit)} Lvl ${esc(lv.data.levelno)} (${esc(lv.data.top_cm)}–${esc(lv.data.bgscm)} cm)</a>` : ''}</div>
-        <div><span>Bag no. · contents</span><br>${esc(bag.data.bag_no)} · ${esc(bag.data.contents || '')}</div>
+        <div><span>Bag no. · contents</span><br>${esc(bag.data.bag_no)} · ${esc(bag.data.contents || '')}${isLot(bag.data) ? ` · <b>${esc(lotLabel(bag.data))}</b>` : ''}</div>
         ${st.box ? (() => { const bs = itemState(st.box); return `<div><span>Where (with its box)</span><br><b>${esc(bs.location || boxRec?.data.location || '—')}</b>${bs.last ? ` <span class="help">· ${esc(bs.last.data.action.toLowerCase())} ${esc(new Date(bs.last.data.time).toLocaleDateString())}</span>` : ''}</div>`; })() : `<div><span>Now held by</span><br><b>${esc(st.holder || '—')}</b>${st.location ? ' · ' + esc(st.location) : ''}</div>`}
         <div><span>Box</span><br>${st.box ? `<a href="#/scan/${esc(st.box)}">${esc(boxRec ? TABLES.boxes.title(boxRec.data) : st.box)}</a>` : 'not boxed'}</div>
       </div>
@@ -5485,7 +5488,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '1.98';
+const APPV = '1.99';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
