@@ -27,6 +27,7 @@ const LISTS = {
   strata: ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'],
   ynu: ['Yes', 'No', 'Uncertain'],
   feature_views: ['Plan', 'Profile', 'Plan and profile'],
+  feature_drawn: ['Drawn on paper', 'Not drawn (photos only)'],
   feature_type: ['Pit', 'Posthole / post mold', 'Possible posthole', 'Hearth', 'Stain (undefined)', 'Burned area', 'Rock / FCR concentration', 'Midden', 'Trench / ditch', 'Tree burn / root cast (natural?)', 'Rodent burrow / krotovina (natural?)', 'Possible human remains: stop and call the PI', 'Other'],
   sample_type: ['Radiocarbon (AMS)', 'OSL', 'Flotation', 'Soil/sediment', 'Pollen', 'Phytolith', 'Other'],
   sample_context: ['Level fill', 'Feature fill', 'Level floor', 'Wall profile / column', 'Other'],
@@ -219,7 +220,8 @@ const TABLES = {
       { k: 'soil_sample_taken', l: 'Soil sample taken', t: 'bool' },
       { k: 'carbon_sample', l: 'Carbon sample taken', t: 'bool' },
       { k: 'views', l: 'Photos / drawings', t: 'select', o: 'feature_views' }, // which views were recorded; decides which photos are required
-      { k: 'drawing', l: 'Drawing no.', t: 'text' },
+      { k: 'drawn', l: 'Field drawing', t: 'select', o: 'feature_drawn' }, // 'Not drawn' lifts the drawing-photo requirement
+      { k: 'drawing', l: 'Drawing no.', t: 'text', show: r => r.drawn !== 'Not drawn (photos only)' },
       { k: 'photo', l: 'Photo nos.', t: 'text' },
       { k: 'description', l: 'Description', t: 'area', w: 3 },
     ],
