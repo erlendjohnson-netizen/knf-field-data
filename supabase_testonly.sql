@@ -14,9 +14,13 @@ insert into public.app_config (key, value) values ('new_users_test_only', 'true'
 create or replace function public.new_user_test_only() returns boolean language sql stable security definer set search_path = public as $f$
   select coalesce((select value = 'true'::jsonb from public.app_config where key = 'new_users_test_only'), true) $f$;
 
--- 2. Per-person flag. Existing people get it too; Erlend (PI) is set to live data below.
-alter table public.profiles add column if not exists test_only boolean not null default public.new_user_test_only();
-update public.profiles set test_only = false where role = 'PI / Co-PI' and test_only;
+-- 2. Per-person flag.
+do $$ begin   -- people who already have a login keep working in project data; only logins made from now on start in practice mode
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'profiles' and column_name = 'test_only') then
+    alter table public.profiles add column test_only boolean not null default false;
+  end if;
+  alter table public.profiles alter column test_only set default public.new_user_test_only();
+end $$;
 
 create or replace function public.my_test_only() returns boolean language sql stable security definer set search_path = public as $f$
   select coalesce((select test_only from public.profiles where id = auth.uid()), true) $f$;

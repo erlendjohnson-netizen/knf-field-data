@@ -11,7 +11,7 @@ export type SiteSection = {
 export type DailyInput = {
   day: string; dayLong: string; test: boolean; made: string;
   header: [string, string][]; glance: [string, string][]; dayNotes: string[];
-  sites: SiteSection[]; bag: string[]; bagMissing: string[][]; open: string[]; photos: Img[]; dups?: string[];
+  sites: SiteSection[]; bag: string[]; bagMissing: string[][]; open: string[]; photos: Img[]; photosLeft?: number; dups?: string[];
 };
 
 const RED = 'CE181E', DARK = '610B0E', GREY = '5D5555', LIGHT = 'F7F4F2', LINE = 'D8CCC8';
@@ -87,6 +87,7 @@ export async function dailyDocx(D: DailyInput): Promise<Uint8Array> {
   if (D.bagMissing.length) body.push(table(['Bagged by', 'Bag', 'Provenience', 'Contents'], D.bagMissing, [1, 0.9, 2.4, 1]));
   if (D.open.length) { body.push(h('Still open / to follow up', 2)); D.open.forEach(x => body.push(bullet(x))); }
   if (D.photos.length) { body.push(h('Photos: special finds and features', 2)); D.photos.forEach(ph => body.push(...image(ph, 420, 320))); }
+  if (D.photosLeft) body.push(p([t(`${D.photosLeft} photo${D.photosLeft > 1 ? 's' : ''} of special finds and features ${D.photosLeft > 1 ? 'are' : 'is'} not in this report (it would be too large to send). See ${D.photosLeft > 1 ? 'them' : 'it'} in the app.`, { color: GREY, size: 19 })]));
   body.push(gap(), writeBox('Notes for the day / plans for tomorrow', 8));
   body.push(p([t('Made by the KNF Field Data app from the records on the server. Records still saved as unfinished drafts on a phone are not included. The soils and positive/negative summaries are written from the level records; check and edit them.', { size: 16, color: GREY, italics: true })], { before: 160 }));
   const doc = new Document({

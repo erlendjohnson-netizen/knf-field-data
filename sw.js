@@ -1,7 +1,7 @@
 /* Service worker: offline app shell + background upload (Chrome/Edge on Android and Windows). */
-const VERSION = 'knf-v2.02.0';
+const VERSION = 'knf-v2.03.0';
 const SHELL = ['./', './index.html', './schema.js', './core.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png', './vendor/qrcode.js', './vendor/jsQR.js', './vendor/la_parishes.js', './vendor/knf_districts.js'];
-importScripts('./core.js?v=2.02');   // the number makes the browser fetch the matching file, not a saved older one
+importScripts('./core.js?v=2.03');   // the number makes the browser fetch the matching file, not a saved older one
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));

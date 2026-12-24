@@ -182,12 +182,12 @@ body:has(#missbar) #app{padding-bottom:110px}
 <a id="testbar" class="testbar hidden" href="#/settings">🧪 TEST MODE: practice data only, kept separate from project data</a>
 <a id="draftbar" class="draftbar hidden" href="#/drafts"></a>
 <main id="app"></main>
-<script src="schema.js?v=2.02"></script>
+<script src="schema.js?v=2.03"></script>
 <script src="vendor/qrcode.js"></script>
 <script src="vendor/jsQR.js"></script>
 <script src="vendor/la_parishes.js"></script>
 <script src="vendor/knf_districts.js"></script>
-<script src="core.js?v=2.02"></script>
+<script src="core.js?v=2.03"></script>
 <script>
 /* the page, schema.js and core.js must be from the same version. If a weak connection mixed them, load again (once), then say so. */
 (() => {
@@ -319,8 +319,17 @@ const pad = (n, w) => String(n ?? '').padStart(w, '0');
 const me = () => S.settings.name || S.session?.email || 'unknown';
 const DEF = { name: '', role: '', level_cm: 10, gps_secs: 10, gps_wait_min: 15, gps_max_acc: 2, gps_source: 'Phone/tablet built-in GPS', datum: 'WGS84 / ITRF (device)', theme: 'auto', scan_sound: 'on', scan_input: 'auto', sb_url: 'https://xmvzhxlqagstuvqvcyhc.supabase.co', sb_key: 'sb_publishable_SUcJNMK83_q6eTAVWLr-Rw_cVItt_6b' };
 
-function live(tbl) { return [...S.recs.values()].filter(r => r.tbl === tbl && !r.deleted); }
-function kids(parent, tbl) { return live(tbl).filter(r => r.parent === parent); }
+/* lookups: the records sorted once by type and by parent, and the custody log once by label. Rebuilt only after something changes
+   (save() raises S.rev; a sync replaces S.recs), so pages that ask about every bag stay fast however many records there are. */
+let IX = {};
+function ix() {
+  if (IX.recs === S.recs && IX.rev === S.rev && IX.n === S.recs.size) return IX;
+  const byTbl = new Map(), byPar = new Map(), add = (m, k, r) => { const a = m.get(k); if (a) a.push(r); else m.set(k, [r]); };
+  for (const r of S.recs.values()) { add(byTbl, r.tbl, r); if (r.parent) add(byPar, r.parent, r); }
+  return IX = { recs: S.recs, rev: S.rev, n: S.recs.size, byTbl, byPar };
+}
+function live(tbl) { return (ix().byTbl.get(tbl) || []).filter(r => !r.deleted); }
+function kids(parent, tbl) { return (ix().byPar.get(parent) || []).filter(r => r.tbl === tbl && !r.deleted); }
 function get(id) { const r = S.recs.get(id); return r && !r.deleted ? r : null; }
 function siteRec(r) { return r ? get(r.site) : null; }
 const num = v => (v === '' || v == null || isNaN(+v)) ? null : +v;
@@ -387,7 +396,7 @@ async function save(rec) {
   if (rec.data && typeof rec.data === 'object') rec.data._appv = APPV;   // shows which devices are behind
   if (rec.tbl === 'levels' && rec.data?.bag_qr && live('bags').some(b => b.parent === rec.id && b.data.qr === rec.data.bag_qr)) { const d = { ...rec.data }; delete d.bag_qr; rec.data = d; }
   if (!rec.created_at) { rec.created_at = rec.updated_at; rec.created_by = me(); rec.created_uid = S.session?.uid || null; if (S.device && rec.data && !rec.data._dev) rec.data._dev = S.device; }
-  S.recs.set(rec.id, rec);
+  S.recs.set(rec.id, rec); S.rev = (S.rev || 0) + 1;
   await CORE.putRec(rec);
   if (rec.tbl === 'excavations' && !rec.deleted) await matchLevelIds(rec);
   updatePill(); queueSync();
@@ -1469,7 +1478,8 @@ async function addPhotoFiles(rec, files, kind, extra = {}) {
     const p = mk('photos', rec.id, {}); p.site = rec.tbl === 'sites' ? rec.id : rec.site;
     const sn = (get(p.site)?.data.sitename || 'nosite').replace(/[^\w-]/g, '');
     p.data = { kind, caption: photoCaption(rec, kind), path: `${sn}/${rec.id}/${p.id}.jpg`, taken_at: new Date(f.lastModified || Date.now()).toISOString(), width, height, bytes: blob.size, ...extra };
-    await CORE.putBlob(p.id, { blob, uploaded: 0 });
+    const small = await resizeImage(blob, 1000).then(x => x.blob.size < blob.size ? x.blob : null).catch(() => null);   // for the emailed reports
+    await CORE.putBlob(p.id, { blob, small, uploaded: 0 });
     await save(p); made.push(p);
   }
   toast(files.length > 1 ? `${files.length} photos added` : 'Photo added');
@@ -3379,13 +3389,26 @@ async function createBag(level, code, contents, x = {}) {
   await custodyEvent(code, 'bag', 'Collected in field', { location: get(level.site)?.data.sitename || '' });
   return b;
 }
-function custodyLog(code) { return live('custody').filter(r => r.data.item_qr === code).sort((a, b) => (a.data.time > b.data.time ? 1 : -1)); }
-function itemState(code) {
-  const h = custodyLog(code), last = h[h.length - 1];
-  let box = null; for (const e of h) { if (e.data.action === 'Placed in box') box = e.data.box_qr; if (e.data.action === 'Removed from box') box = null; }
-  return { last, box, holder: last?.data.to_person || '', location: last?.data.location || '' };
+function custodyIx() {   // label -> its custody events, oldest first; box -> the bags in it now
+  const x = ix(); if (x.log) return x;
+  x.log = new Map(); x.state = new Map();
+  for (const e of live('custody')) { const a = x.log.get(e.data.item_qr); if (a) a.push(e); else x.log.set(e.data.item_qr, [e]); }
+  for (const a of x.log.values()) a.sort((p, q) => (p.data.time > q.data.time ? 1 : p.data.time < q.data.time ? -1 : 0));
+  return x;
 }
-function boxContents(code) { return live('bags').filter(b => itemState(b.data.qr).box === code); }
+function custodyLog(code) { return (custodyIx().log.get(code) || []).slice(); }
+function itemState(code) {
+  const x = custodyIx(), hit = x.state.get(code); if (hit) return { ...hit };
+  const h = x.log.get(code) || [], last = h[h.length - 1];
+  let box = null; for (const e of h) { if (e.data.action === 'Placed in box') box = e.data.box_qr; if (e.data.action === 'Removed from box') box = null; }
+  const st = { last, box, holder: last?.data.to_person || '', location: last?.data.location || '' };
+  x.state.set(code, st); return { ...st };
+}
+function boxContents(code) {
+  const x = custodyIx();
+  if (!x.box) { x.box = new Map(); for (const b of live('bags')) { const k = itemState(b.data.qr).box; if (k) { const a = x.box.get(k); if (a) a.push(b); else x.box.set(k, [b]); } } }
+  return (x.box.get(code) || []).filter(b => !b.deleted);
+}
 function qrSVG(text, size) {
   const q = qrcode(0, 'M'); q.addData(text); q.make();
   const n = q.getModuleCount(); let d = '';
@@ -4577,17 +4600,22 @@ function pickBoxes(title, exclude, multi = true) {
 }
 function pickDestBox(exclude) {   // where a whole box goes: an existing box, a new storage box, or a scanned label
   return new Promise(resolve => {
-    const list = live('boxes').filter(b => b.data.qr !== exclude).sort((a, b) => (/final storage/i.test(b.data.box_kind || '') - /final storage/i.test(a.data.box_kind || '')) || String(a.data.box_no).localeCompare(String(b.data.box_no), undefined, { numeric: true }));
+    const isStore = b => /final storage/i.test(b.data.box_kind || ''), n = b => boxContents(b.data.qr).length;
+    // the storage box used last time comes first: that is nearly always the one on the bench
+    const when = b => boxContents(b.data.qr).reduce((t, x) => { const e = itemState(x.data.qr).last?.data.time || ''; return e > t ? e : t; }, '');
+    const again = live('boxes').filter(b => b.data.qr !== exclude && isStore(b) && n(b)).sort((a, b) => (when(a) < when(b) ? 1 : -1))[0];
+    const list = live('boxes').filter(b => b.data.qr !== exclude && b !== again && !/^Not used/.test(b.data.location || '')).sort((a, b) => (/final storage/i.test(b.data.box_kind || '') - /final storage/i.test(a.data.box_kind || '')) || String(a.data.box_no).localeCompare(String(b.data.box_no), undefined, { numeric: true }));
     const m = document.createElement('div'); m.className = 'modal';
     m.innerHTML = `<div class="card" style="max-width:520px"><b class="t">Move everything into which box?</b>
-      <div class="btns" style="margin:6px 0"><button class="btn sm" id="pdnew">+ New storage box</button><button class="btn sm sec" id="pdscan">▣ Scan its label</button></div>
+      ${again ? `<button type="button" class="btn big" style="width:100%;margin:8px 0;flex-direction:column" data-to="${esc(again.data.qr)}">Same box as last time: ${esc(again.data.box_no)}<small style="font-weight:400">${esc(again.data.qr)} · ${n(again)} bags in it now</small></button>` : ''}
+      <div class="btns" style="margin:6px 0"><button class="btn sm sec" id="pdscan">▣ Scan the box’s label</button><button class="btn sm sec" id="pdnew">+ New storage box…</button></div>
       <div style="max-height:50vh;overflow:auto">${list.map(b => `<button type="button" class="row" style="width:100%;text-align:left" data-to="${esc(b.data.qr)}"><div class="t"><b>${esc(TABLES.boxes.title(b.data))}</b><small>${esc(b.data.qr)} · ${boxContents(b.data.qr).length} bags${b.data.box_kind ? ' · ' + esc(b.data.box_kind) : ''}${b.data.location ? ' · ' + esc(b.data.location) : ''}</small></div></button>`).join('')}</div>
       <div class="btns" style="justify-content:flex-end"><button class="btn sec" id="pdx">Cancel</button></div></div>`;
     document.body.append(m);
     const done = v => { m.remove(); resolve(v); };
     $('#pdx', m).onclick = () => done(null);
     m.querySelectorAll('[data-to]').forEach(b => b.onclick = () => done(b.dataset.to));
-    $('#pdnew', m).onclick = async () => { const r = await newStorageBox(); toast(`${r.data.box_no} made (${r.data.qr})`); done(r.data.qr); };
+    $('#pdnew', m).onclick = async () => { if (again && !(await ask(`Make a NEW storage box?\n\nOnly do this for a different, empty box: it gets its own number and needs its own printed label. The last box used is ${again.data.box_no} (${again.data.qr}).`, 'Make a new box', 'Go back'))) return; const r = await newStorageBox(); toast(`${r.data.box_no} made (${r.data.qr})`); done(r.data.qr); };
     $('#pdscan', m).onclick = async () => { m.style.display = 'none'; const c = await openScanner('Scan the label of the box they go into'); m.style.display = ''; if (!c) return; if (!c.startsWith('X-')) return toast('That is a bag label'); if (c === exclude) return toast('That is the same box'); if (!live('boxes').some(b => b.data.qr === c)) return toast('Register that box first (scan it from the Scan page)'); done(c); };
   });
 }
@@ -5529,7 +5557,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '2.02';
+const APPV = '2.03';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };

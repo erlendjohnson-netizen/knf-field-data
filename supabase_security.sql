@@ -42,4 +42,4 @@ grant execute on function public.is_admin() to authenticated;
 -- 4. Fixed search_path on the remaining functions.
 alter function public.profiles_guard() set search_path = public;
 alter function public.records_stamp() set search_path = public;
-alter function public.unit_xy(float8, float8, float8, float8, float8) set search_path = public;
+alter function public.unit_xy(float8, float8, float8, float8, float8) set search_path = public, extensions;

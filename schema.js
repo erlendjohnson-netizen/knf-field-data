@@ -3,7 +3,7 @@
    so exports drop straight into the existing tables. New fields are marked "new" in comments.
    Field types: text, int, num, date, time, select, combo (list + free text), bool, area, munsell, ro (computed). */
 
-const SCHEMA_V = '2.02';   // must equal APPV in index.html
+const SCHEMA_V = '2.03';   // must equal APPV in index.html
 const LISTS = {
   district: ['Kisatchie RD', 'Caney RD', 'Winn RD', 'Catahoula RD', 'Evangeline Unit', 'Vernon Unit', 'Other'],
   _sites: [],

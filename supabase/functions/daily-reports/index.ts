@@ -231,92 +231,7 @@ async function newPdf(title: string, mode: string, made: string) {
 
 // plan of each unit worked today: subunits opened today and subunits dug today are highlighted
 const NEW = rgb(0.96, 0.62, 0.2), DUG = rgb(0.42, 0.68, 0.36), BOTH = rgb(0.85, 0.75, 0.25), OLD = rgb(0.9, 0.9, 0.9);
-function unitPlans(D: Day, P: any) {
-  const get = (id: string | null) => (id && D.byId.get(id)) || null;
-  const lvToday = D.today.filter(r => r.tbl === 'levels');
-  const unitIds = new Set<string>();
-  lvToday.forEach(l => { const e = get(l.parent_id); if (e && isUnit(e.data)) unitIds.add(e.id); });
-  D.today.filter(r => r.tbl === 'subunits').forEach(s => s.parent_id && unitIds.add(s.parent_id));
-  const units = [...unitIds].map(get).filter(Boolean) as Rec[];
-  if (!units.length) return;
-  P.h2('Unit plans');
-  P.text('Orange = subunit opened today · green = subunit excavated today (levels shown) · yellow = both · grey = earlier. Unit grid, north up, datum marked.', { sz: 7.5, gap: 4 });
-  units.forEach(u => {
-    const subs = D.recs.filter(r => r.tbl === 'subunits' && r.parent_id === u.id);
-    const parts = subs.flatMap(s => (Array.isArray(s.data.parts) ? s.data.parts : []).map((p: any) => ({ ...p, s })));
-    if (!parts.length) return;
-    const x0 = Math.min(0, ...parts.map((p: any) => +p.x)), y0 = Math.min(0, ...parts.map((p: any) => +p.y)), x1 = Math.max(...parts.map((p: any) => +p.x + +p.w)), y1 = Math.max(...parts.map((p: any) => +p.y + +p.h));
-    const maxW = 300, maxH = 200, sc = Math.min(maxW / (x1 - x0), maxH / (y1 - y0), 80), h = (y1 - y0) * sc + 46;
-    const site = get(u.site_id)?.data.sitename || '?';
-    P.block(h + 6, (pg: any, L: number, top: number) => {
-      pg.drawText(clean(`${site} ${u.data.excavation_name || ''} (${subs.length} subunit${subs.length === 1 ? '' : 's'})`), { x: L, y: top - 10, size: 9, font: P.FB });
-      const ox = L + 10, oy = top - 22 - (y1 - y0) * sc, X = (m: number) => ox + (m - x0) * sc, Y = (m: number) => oy + (m - y0) * sc;
-      parts.forEach((p: any) => {
-        const s = p.s, letter = String(s.data.letter || '').toUpperCase();
-        const isNew = s.data.opened === D.day || dayOf(s.created_at) === D.day;
-        const lv = lvToday.filter(l => l.parent_id === u.id && String(l.data.excavation_unit || '').toUpperCase() === letter);
-        const col = isNew && lv.length ? BOTH : isNew ? NEW : lv.length ? DUG : OLD;
-        pg.drawRectangle({ x: X(+p.x), y: Y(+p.y), width: +p.w * sc, height: +p.h * sc, color: col, borderColor: rgb(0.2, 0.2, 0.2), borderWidth: 0.8 });
-      });
-      subs.forEach(s => { const ps = Array.isArray(s.data.parts) ? s.data.parts : []; if (!ps.length) return; const p = ps[0], letter = String(s.data.letter || '').toUpperCase();
-        const lv = lvToday.filter(l => l.parent_id === u.id && String(l.data.excavation_unit || '').toUpperCase() === letter).map(l => +l.data.levelno).sort((a, b) => a - b);
-        const cx = X(+p.x + +p.w / 2), cy = Y(+p.y + +p.h / 2);
-        pg.drawText(letter, { x: cx - P.FB.widthOfTextAtSize(letter, 11) / 2, y: cy - 2, size: 11, font: P.FB });
-        if (lv.length) { const t = `L${lv[0]}${lv.length > 1 ? '-' + lv[lv.length - 1] : ''}`; pg.drawText(t, { x: cx - P.F.widthOfTextAtSize(t, 7.5) / 2, y: cy - 12, size: 7.5, font: P.F }); } });
-      pg.drawCircle({ x: X(0), y: Y(0), size: 3, color: rgb(0.7, 0.1, 0.1) });
-      pg.drawText('datum', { x: X(0) + 4, y: Y(0) - 9, size: 6.5, font: P.F, color: rgb(0.7, 0.1, 0.1) });
-      const ax = X(x1) + 22, ay = Y(y1) - 2; pg.drawLine({ start: { x: ax, y: ay - 22 }, end: { x: ax, y: ay }, thickness: 1 }); pg.drawText('N', { x: ax - 3, y: ay + 3, size: 8, font: P.FB });
-      const sb = X(x0), sy = oy - 22; pg.drawLine({ start: { x: sb, y: sy }, end: { x: sb + sc, y: sy }, thickness: 1.2 }); pg.drawText('1 m', { x: sb + sc + 4, y: sy - 3, size: 7, font: P.F });
-    });
-  });
-}
-// photos of today's special finds and features (from the photos bucket)
-async function findPhotos(sb: any, D: Day, P: any, mode: string) {
-  const get = (id: string | null) => (id && D.byId.get(id)) || null;
-  const targets = new Map<string, string>();
-  D.today.filter(r => r.tbl === 'levels' && r.data.special_find).forEach(l => { const e = get(l.parent_id); targets.set(l.id, `Special find · ${get(e?.site_id ?? null)?.data.sitename || ''} ${e?.data.excavation_name || ''} ${l.data.excavation_unit || ''} L${l.data.levelno ?? '?'}`); });
-  D.today.filter(r => r.tbl === 'features').forEach(f => { const e = get(f.parent_id); targets.set(f.id, `Feature ${f.data.featurnumbersite ?? '?'} · ${get(e?.site_id ?? null)?.data.sitename || ''} ${e?.data.excavation_name || ''}`); });
-  const photos = D.recs.filter(r => r.tbl === 'photos' && r.parent_id && targets.has(r.parent_id) && r.data.path)
-    .filter(p => !(D.byId.get(p.parent_id!)?.tbl === 'levels') || /special|in situ/i.test(p.data.kind || ''));
-  if (!photos.length) return;
-  P.h2('Photos: special finds & features');
-  let missing = 0, shown = 0;
-  for (const p of photos.slice(0, 24)) {
-    const { data } = await sb.storage.from('photos').download((mode === 'test' ? 'test/' : '') + p.data.path);
-    if (!data) { missing++; continue; }
-    const ok = await P.photo(new Uint8Array(await data.arrayBuffer()), `${targets.get(p.parent_id!)} · ${p.data.kind || 'Photo'}${p.data.caption ? ' · ' + p.data.caption : ''}`);
-    if (ok) shown++; else missing++;
-  }
-  P.endPhotos();
-  if (missing) P.text(`${missing} photo${missing > 1 ? 's' : ''} not uploaded yet (the phone has not synced its photos).`, { sz: 7.5 });
-  if (photos.length > 24) P.text(`${photos.length - 24} more photos are in the app.`, { sz: 7.5 });
-}
 
-async function summaryPdf(D: Day, mode: string, sb: any) {
-  const S = summary(D), made = `${longDay(dayOf(new Date().toISOString()))} ${timeOf(new Date().toISOString())}`;
-  const P = await newPdf(`KNF daily field summary ${D.day}`, mode, made);
-  P.h1('KNF Phase II - Daily Field Summary');
-  P.info([['Date', longDay(D.day)], ['', ''], ['District', S.districts.join(', ') || '-'], ['', ''], ['Parish', S.parishes.join(', ') || '-'], ['', ''], ['First - last record', S.hours], ['', '']]);
-  P.text(`Sites / areas worked: ${S.sites.join(', ') || '-'}`, { gap: 1 });
-  P.text(`Recorded by: ${S.people.join(', ') || '-'}`, { gap: 4 });
-  P.h2('Day at a glance');
-  P.table(['STPs dug', 'Units worked', 'Levels recorded', 'Bags', 'Special finds', 'Features', 'Photos'], [S.counts], [1, 1, 1, 1, 1, 1, 1]);
-  if (S.notes.length) { P.h2('Notes'); S.notes.forEach(n => P.text(n)); }
-  P.h2('Units & levels');
-  if (S.levelRows.length) P.table(['Unit / EU', 'Level', 'Depth (cmbs)', 'Soil', 'Field count', 'Bag', 'Recorded by'], S.levelRows, [1.3, 0.45, 0.7, 1.4, 0.7, 1.1, 0.9]); else P.text('No unit levels recorded.');
-  unitPlans(D, P);
-  P.h2('STPs');
-  if (S.stpRows.length) P.table(['STP', 'Site / area', 'Depth', 'Result', 'Field count', 'Bags', 'Excavator'], S.stpRows, [0.9, 0.9, 0.5, 1.3, 0.65, 1.2, 0.9]); else P.text('No STPs recorded.');
-  P.h2('Special finds');
-  if (S.sfRows.length) P.table(['Provenience', 'Description', 'Bag', 'Photo'], S.sfRows, [1.8, 3, 1, 0.5]); else P.text('None.');
-  P.h2('Features');
-  if (S.featRows.length) P.table(['Feature', 'Unit / level', 'Type', 'Munsell', 'Description', 'Photos'], S.featRows, [0.6, 1.4, 0.9, 0.9, 1.8, 1]); else P.text('None.');
-  await findPhotos(sb, D, P, mode);
-  P.h2('Still open');
-  if (S.open.length) S.open.forEach(o => P.text('• ' + o, { gap: 1 })); else P.text('Nothing left open.');
-  P.text('Records still saved as drafts on a phone are not on the server and are not in this report.', { sz: 7.5, color: GREY, gap: 0 });
-  return { pdf: await P.finish(), S };
-}
 
 // ---------- the Word report: one section per site ----------
 const numSort = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
@@ -361,7 +276,7 @@ function soilsText(levels: Rec[], ends: number[]) {
   const mot = levels.filter(l => l.data.munsell2).length; if (mot) out.push(`A second colour (mottles or inclusions) was recorded in ${plural(mot, 'level')}: ${[...new Set(levels.map(l => l.data.munsell2).filter(Boolean))].slice(0, 5).join(', ')}.`);
   return out;
 }
-async function siteSections(D: Day, sb: any, mode: string) {
+async function siteSections(D: Day, sb: any, mode: string, noPhotos = false) {
   const get = (id: string | null) => (id && D.byId.get(id)) || null;
   const kids = (tbl: string, pid: string) => D.recs.filter(r => r.tbl === tbl && r.parent_id === pid);
   const excName = (e: Rec | null) => e ? (e.data.excavation_name || e.data.excavationid || '?') : '?';
@@ -432,20 +347,20 @@ async function siteSections(D: Day, sb: any, mode: string) {
       const q = P(f.data) || (ol.length ? toUTM(ol.reduce((a: number, x: number[]) => a + x[0], 0) / ol.length, ol.reduce((a: number, x: number[]) => a + x[1], 0) / ol.length) : null); if (q) pts.push({ ...q, kind: 'sf', label: 'SF' + (f.data.sf_no ?? '') });
     });
     let map: Img | null = null;
-    if (pts.filter(p => p.kind !== 'planned').length) { const png = await siteMapPng(`${sn} - ${D.day}`, pts, shapes); if (png) map = { bytes: png, w: 1400, h: 1000, type: 'png', caption: `${sn}: excavations to date (ringed = worked today). Labels are STP numbers. Positions from the app's GPS captures; not a survey-grade map.` }; }
+    if (!noPhotos && pts.filter(p => p.kind !== 'planned').length) { const png = await siteMapPng(`${sn} - ${D.day}`, pts, shapes); if (png) map = { bytes: png, w: 1400, h: 1000, type: 'png', caption: `${sn}: excavations to date (ringed = worked today). Labels are STP numbers. Positions from the app's GPS captures; not a survey-grade map.` }; }
     // maps the crew made and attached to the site as "Site map" photos (the newest two)
     const userMaps: Img[] = [];
     const { data: mp } = await sb.from(mode === 'test' ? 'records_test' : 'records').select('id,data,created_at').eq('deleted', false).eq('tbl', 'photos').eq('parent_id', sid).order('created_at', { ascending: false }).limit(10);
-    for (const m of (mp || []).filter((m: any) => /map/i.test(m.data?.kind || '') && m.data?.path).slice(0, 2)) {
-      const { data } = await sb.storage.from('photos').download((mode === 'test' ? 'test/' : '') + m.data.path); if (!data) continue;
-      const b = new Uint8Array(await data.arrayBuffer()), sz = imageSize(b); if (sz) userMaps.push({ bytes: b, ...sz, caption: `${sn}: ${m.data.caption || 'site map'} (added ${dayOf(m.created_at)})` });
+    for (const m of (mp || []).filter((m: any) => /map/i.test(m.data?.kind || '') && m.data?.path).slice(0, noPhotos ? 0 : 2)) {
+      const b = await getPhoto(sb, m.data.path, mode); if (!b) continue;
+      const sz = imageSize(b); if (sz) userMaps.push({ bytes: b, ...sz, caption: `${sn}: ${m.data.caption || 'site map'} (added ${dayOf(m.created_at)})` });
     }
     out.push({ name: sn + (site?.data.site_name ? ` (${site.data.site_name})` : ''), sub: [site?.data.district, site?.data.parish && site.data.parish + ' Parish', site?.data.usgsquad && site.data.usgsquad !== 'Unknown (find later)' ? site.data.usgsquad + ' quad' : ''].filter(Boolean).join(' · '),
       summary: summ, posneg: pn, soils, stpRows, unitRows, sfRows, featRows, open, map, userMaps });
   }
   return out;
 }
-async function reportDocx(D: Day, mode: string, sb: any, dups: DupPair[] = []) {
+async function reportDocx(D: Day, mode: string, sb: any, dups: DupPair[] = [], noPhotos = false) {
   const S = summary(D), get = (id: string | null) => (id && D.byId.get(id)) || null;
   const fd = D.recs.filter(r => r.tbl === 'fielddays' && r.data.date === D.day);
   const crew = [...new Set(fd.flatMap(f => (f.data.crew || []).map((c: any) => c.name)))];
@@ -455,7 +370,7 @@ async function reportDocx(D: Day, mode: string, sb: any, dups: DupPair[] = []) {
     ['Crew', crew.join(', ') || S.people.join(', ') || '-'], ['Hours', hours || '-'], ['Sites / areas', S.sites.join(', ') || '-'], ['Where', fd.map(f => f.data.where).filter(Boolean).join('; ') || '-']];
   const glance: [string, string][] = [['STPs', S.counts[0]], ['Units', S.counts[1]], ['Levels', S.counts[2]], ['Bags', S.counts[3]], ['Special finds', S.counts[4]], ['Features', S.counts[5]], ['Photos', S.counts[6]]];
   const dayNotes = fd.map(f => f.data.notes).filter(Boolean);
-  const sites = await siteSections(D, sb, mode);
+  const sites = await siteSections(D, sb, mode, noPhotos);
   // bag check in brief (the full check is the PDF)
   const bag: string[] = [], bagMissing: string[][] = [];
   if (!D.checks.length) bag.push('No end-of-day bag check was done (none was finished in the app, and no bags were scanned into a box during a check).');
@@ -469,14 +384,17 @@ async function reportDocx(D: Day, mode: string, sb: any, dups: DupPair[] = []) {
   const targets = new Map<string, string>();
   D.today.filter(r => r.tbl === 'levels' && r.data.special_find).forEach(l => { const e = get(l.parent_id); targets.set(l.id, `Special find: ${get(e?.site_id ?? null)?.data.sitename || ''} ${e?.data.excavation_name || ''} ${l.data.excavation_unit || ''} L${l.data.levelno ?? '?'}`); });
   D.today.filter(r => r.tbl === 'features').forEach(f => { const e = get(f.parent_id); targets.set(f.id, `Feature ${f.data.featurnumbersite ?? '?'}: ${get(e?.site_id ?? null)?.data.sitename || ''} ${e?.data.excavation_name || ''}`); });
-  for (const ph of D.recs.filter(r => r.tbl === 'photos' && r.parent_id && targets.has(r.parent_id) && r.data.path).slice(0, 12)) {
-    const { data } = await sb.storage.from('photos').download((mode === 'test' ? 'test/' : '') + ph.data.path); if (!data) continue;
-    const b = new Uint8Array(await data.arrayBuffer()), sz = imageSize(b); if (sz) photos.push({ bytes: b, ...sz, caption: `${targets.get(ph.parent_id!)} · ${ph.data.kind || 'photo'}${ph.data.caption ? ' · ' + ph.data.caption : ''}` });
+  const want = D.recs.filter(r => r.tbl === 'photos' && r.parent_id && targets.has(r.parent_id) && r.data.path); let bytes = 0, left = Math.max(0, want.length - 12);
+  if (noPhotos) left = want.length;
+  else for (const ph of want.slice(0, 12)) {
+    const b = await getPhoto(sb, ph.data.path, mode); if (!b) continue;
+    if (bytes + b.length > PHOTO_BUDGET) { left++; continue; }
+    const sz = imageSize(b); if (sz) bytes += b.length; if (sz) photos.push({ bytes: b, ...sz, caption: `${targets.get(ph.parent_id!)} · ${ph.data.kind || 'photo'}${ph.data.caption ? ' · ' + ph.data.caption : ''}` });
   }
   const made = `${longDay(dayOf(new Date().toISOString()))} ${timeOf(new Date().toISOString())}`;
   const dn = dups.filter(p => p.isNew), dold = dups.length - dn.length;
   const dupTxt = [dn.length ? `${plural(dn.length, 'possible duplicate')} involving today's records (details in the attached duplicate check):` : 'No duplicate STPs, units or levels among the records entered or edited today ✓', ...dn.map(dupLine), ...(dold ? [`${plural(dold, 'older possible duplicate')} still not sorted out (listed in the duplicate check).`] : [])];
-  const doc = await dailyDocx({ day: D.day, dayLong: longDay(D.day), test: mode === 'test', made, header, glance, dayNotes, sites, bag, bagMissing, open: S.open.filter(o => /^Missing bag/.test(o)), photos, dups: dupTxt });
+  const doc = await dailyDocx({ day: D.day, dayLong: longDay(D.day), test: mode === 'test', made, header, glance, dayNotes, sites, bag, bagMissing, open: S.open.filter(o => /^Missing bag/.test(o)), photos, photosLeft: left, dups: dupTxt });
   return { doc, S };
 }
 
@@ -592,6 +510,14 @@ async function dupCheck(sb: any, table: string, day: string) {
 }
 const dupLine = (p: DupPair) => `${p.title}: ${p.why} (${p.rel.toLowerCase()})`;
 
+// the app uploads a small copy (~1000 px) of every photo next to the full one; photos taken before that only have the full size
+async function getPhoto(sb: any, path: string, mode: string): Promise<Uint8Array | null> {
+  const pre = mode === 'test' ? 'test/' : '';
+  for (const p of [path.replace(/\.jpg$/i, '_small.jpg'), path]) { const { data } = await sb.storage.from('photos').download(pre + p); if (data) return new Uint8Array(await data.arrayBuffer()); }
+  return null;
+}
+const PHOTO_BUDGET = 6e6;   // bytes of pictures in one report: more than this and the server runs out of time
+
 // ---------- email ----------
 const b64 = (u: Uint8Array) => { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
 async function sendMail(to: string, subject: string, html: string, files: { name: string; pdf: Uint8Array }[]) {
@@ -605,17 +531,17 @@ async function recipients(sb: any) {
   if (error) throw new Error(error.message);
   return (data || []).filter((p: any) => !p.disabled && p.email && (p.email_reports ?? DEFAULT_ON.includes(p.role)));
 }
-async function build(sb: any, day: string, mode: string) {
+async function build(sb: any, day: string, mode: string, noPhotos = false) {
   const D = await loadDay(sb, mode === 'test' ? 'records_test' : 'records', day);
   const DC = await dupCheck(sb, mode === 'test' ? 'records_test' : 'records', day);
-  const { doc, S } = await reportDocx(D, mode, sb, DC.pairs), bag = await bagPdf(D, mode);
+  const { doc, S } = await reportDocx(D, mode, sb, DC.pairs, noPhotos), bag = await bagPdf(D, mode);
   const made = `${longDay(dayOf(new Date().toISOString()))} ${timeOf(new Date().toISOString())}`;
   const dup = await dupDocx({ day, dayLong: longDay(day), test: mode === 'test', made, pairs: DC.pairs, appUrl: APP_URL });
   const tag = mode === 'test' ? '_TEST' : '';
   return { D, S, DC, files: [{ name: `KNF_daily_report_${day}${tag}.docx`, pdf: doc }, { name: `KNF_bag_check_${day}${tag}.pdf`, pdf: bag }, { name: `KNF_duplicate_check_${day}${tag}.docx`, pdf: dup }] };
 }
-async function deliver(sb: any, day: string, mode: string, to: { email: string; name?: string }[]) {
-  const { D, S, DC, files } = await build(sb, day, mode);
+async function deliver(sb: any, day: string, mode: string, to: { email: string; name?: string }[], noPhotos = false) {
+  const { D, S, DC, files } = await build(sb, day, mode, noPhotos);
   const miss = D.checks.reduce((s, c) => s + n0(c.data.missing_n), 0), extra = D.checks.reduce((s, c) => s + n0(c.data.extra_n), 0);
   const subject = `${mode === 'test' ? '[TEST] ' : ''}KNF daily report ${day}${D.checks.length ? ` · ${miss ? miss + ' bag' + (miss > 1 ? 's' : '') + ' missing' : 'all bags checked'}${D.checks.some(c => c.data.partial) ? ' (check not finished in the app)' : ''}` : ' · no bag check'}${DC.newN ? ` · ${plural(DC.newN, 'possible duplicate')}` : ''}`;
   const html = `<p>KNF Phase II field reports for <b>${longDay(day)}</b>${mode === 'test' ? ' (<b>test mode data</b>)' : ''}.</p>
@@ -644,12 +570,16 @@ function ulPayOf(end: string) {
 const escH = (x: string) => String(x).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' } as any)[c]);
 const usdD = (d: string) => { const [y, m, x] = d.split('-'); return `${+m}/${+x}/${y.slice(2)}`; };
 const tminS = (t: string) => { const m = /^(\d{1,2}):(\d{2})/.exec(t || ''); return m ? +m[1] * 60 + +m[2] : null; };
-function crewHoursS(day: any, c: any) {   // same rules as the app's crewHours
-  const adj = Number(c.adj_h) || 0;
-  if (/^travel/.test(day.kind || '') && day.travel_h != null && !c.by_clock) { if (tminS(c.start) == null) return null; return Math.max(0, Number(day.travel_h) + adj); }
+const PACK_H_S = 0.5;   // packing / unpacking on every drive, unless the day says otherwise (same as PACK_H in the app)
+function crewHoursS(day: any, c: any) {   // must give the same total as crewHours in index.html (checked by app_tests)
+  const n = (v: any) => v === null || v === undefined || v === '' || isNaN(Number(v)) ? null : Number(v);
+  const travel = /^travel/.test(day.kind || ''), adj = n(c.adj_h) || 0, pack = n(day.pack_h) ?? PACK_H_S;
+  if (travel && n(day.travel_h) != null && !c.by_clock) return tminS(c.start) == null ? null : Math.max(0, n(day.travel_h)! + pack + adj);
   const s = tminS(c.start), e = tminS(c.end); if (s == null || e == null || e <= s) return null;
-  return Math.max(0, (e - s - 30) / 60 + (c.own_vehicle && !/^travel/.test(day.kind || '') ? 1 : 0) + adj);
+  const drove = !travel && (n(day.trv_h) || 0) > 0 && day.trv_dir && !c.no_travel ? n(day.trv_h)! + pack : 0;
+  return Math.max(0, Math.max(0, (e - s - 30) / 60) + drove + (c.own_vehicle && !travel ? 1 : 0) + adj);
 }
+const payRoundS = (h: number) => Math.ceil(+h.toFixed(4) * 2) / 2;   // pay-period totals go up to the next half hour, as on the timesheets
 async function timesheetReminder(sb: any) {
   const today = dayOf(new Date().toISOString()), per = payPeriodOf(today), when = today === shiftDay(per.end, -1) ? 'ts-1' : today === per.end ? 'ts-0' : null;
   if (!when || hourNow() < 8) return null;
@@ -670,7 +600,7 @@ async function timesheetReminder(sb: any) {
   const html = `<p>UL timesheets for pay period <b>${usdD(per.start)} – ${usdD(per.end)}</b> (${u.bw}) are due <b>${when === 'ts-0' ? 'today' : 'tomorrow'}, ${longDay(per.end)}</b>. Pay date ${usdD(u.pay)}${u.projected ? ' (projected)' : ''}.</p>
     ${open ? `<p style="color:#b00"><b>${open} field day${open > 1 ? 's are' : ' is'} still open.</b> Close ${open > 1 ? 'them' : 'it'} before printing the timesheets.</p>` : ''}
     <table cellpadding="4" style="border-collapse:collapse;font-size:14px"><tr><th align="left">Name</th><th>Days</th><th>Hours so far</th></tr>
-    ${[...people].sort((a, b) => a[0].localeCompare(b[0])).map(([n, v]) => `<tr><td>${escH(n)}</td><td align="center">${v.days}</td><td align="center">${+v.h.toFixed(2)}</td></tr>`).join('')}</table>
+    ${[...people].sort((a, b) => a[0].localeCompare(b[0])).map(([n, v]) => `<tr><td>${escH(n)}</td><td align="center">${v.days}</td><td align="center">${payRoundS(v.h)}</td></tr>`).join('')}</table>
     <p><a href="${app}">Open the Time tab</a> to check the hours and print each person's UL timesheet.${when === 'ts-1' ? ' Tomorrow is still a work day, so finish it before printing.' : ''}</p>
     <p style="color:#777;font-size:12px">Sent to the PI and to whoever is in charge in this week's plan in the KNF Field Data app.</p>`;
   const sent: string[] = [], failed: string[] = [];
@@ -688,7 +618,7 @@ async function due(sb: any, mode: string) {
   // a check saved late for an older day (e.g. one left unfinished on a phone) is not emailed automatically: staff can send it from the app
   for (const d of [...byDay.keys()]) if (d < shiftDay(today, -3)) byDay.delete(d);
   // what was already sent, for exactly these days (an older day must never look unsent and be emailed every 15 minutes)
-  const { data: log } = await sb.from('report_log').select('day,checks_n').eq('mode', mode).in('day', [...byDay.keys(), today]);
+  const { data: log } = await sb.from('report_log').select('day,checks_n,failed,sent_at').eq('mode', mode).in('day', [...new Set([...byDay.keys(), today, shiftDay(today, -1)])]);
   const sentN = new Map((log || []).map((l: any) => [l.day, l.checks_n]));
   // a day only gets reports if new fieldwork (excavations, levels, bags or features) was recorded that day
   const fieldwork = async (d: string) => {
@@ -697,8 +627,10 @@ async function due(sb: any, mode: string) {
     // planned STPs loaded in the office are not fieldwork
     return rows.some((r: any) => dayOf(r.created_at) === d && !(r.tbl === 'excavations' && r.data?._status === 'planned'));
   };
-  const out: { day: string; n: number }[] = [];
-  for (const [d, v] of byDay) if (Date.now() - Date.parse(v.last) >= WAIT_MIN * 6e4 && !(sentN.has(d) && (sentN.get(d) as number) >= v.n) && await fieldwork(d)) out.push({ day: d, n: v.n });
+  const out: { day: string; n: number; retry?: boolean }[] = [];
+  // a run that died part-way (too many big photos) left its "sending…" mark: try that day once more, without pictures
+  for (const l of log || []) if (l.failed === 'sending…' && Date.now() - Date.parse(l.sent_at) > 10 * 6e4) out.push({ day: l.day, n: Math.max(l.checks_n, byDay.get(l.day)?.n || 0), retry: true });
+  for (const [d, v] of byDay) if (!out.some(o => o.day === d) && Date.now() - Date.parse(v.last) >= WAIT_MIN * 6e4 && !(sentN.has(d) && (sentN.get(d) as number) >= v.n) && await fieldwork(d)) out.push({ day: d, n: v.n });
   // fieldwork but no bag check by 9 pm
   if (!byDay.has(today) && !sentN.has(today) && hourNow() >= FALLBACK_HOUR && await fieldwork(today)) out.push({ day: today, n: 0 });
   return out.sort((a, b) => (a.day < b.day ? 1 : -1));   // newest day first
@@ -714,8 +646,8 @@ Deno.serve(async (req) => {
       const to = await recipients(sb), done: unknown[] = [];
       for (const mode of ['live']) for (const d of await due(sb, mode)) {
         // log it before building, so a run that times out part-way never sends the same day again and again
-        await sb.from('report_log').upsert({ day: d.day, mode, checks_n: d.n, sent_at: new Date().toISOString(), sent_to: '', failed: 'sending…' });
-        const r = to.length ? await deliver(sb, d.day, mode, to) : { sent: [], failed: ['nobody has the reports switched on'], checks: d.n };
+        await sb.from('report_log').upsert({ day: d.day, mode, checks_n: d.n, sent_at: new Date().toISOString(), sent_to: '', failed: d.retry ? 'sending again without photos…' : 'sending…' });
+        const r = to.length ? await deliver(sb, d.day, mode, to, d.retry) : { sent: [], failed: ['nobody has the reports switched on'], checks: d.n };
         await sb.from('report_log').upsert({ day: d.day, mode, checks_n: d.n, sent_at: new Date().toISOString(), sent_to: r.sent.join(', '), failed: r.failed.join('; ') || null });
         done.push({ day: d.day, mode, sent: r.sent.length, failed: r.failed.length });
       }

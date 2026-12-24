@@ -1,5 +1,5 @@
 /* Storage + sync core. No DOM: loaded by the page and by the service worker (background sync). */
-const CORE_V = '2.02';   // must equal APPV in index.html
+const CORE_V = '2.03';   // must equal APPV in index.html
 const CORE = (() => {
   const DB_VER = 2;
   // Test mode keeps practice data in its own local database and its own server table, never mixed with project data.
@@ -191,10 +191,12 @@ const CORE = (() => {
       if (held(pr)) continue;
       try {
         const tok = await token();
-        const res = await tfetch(`${url}/storage/v1/object/photos/${pathFor(pr.data.path).split('/').map(encodeURIComponent).join('/')}`, { method: 'POST',
-          headers: { apikey: key, Authorization: `Bearer ${tok}`, 'Content-Type': b.blob.type || 'image/jpeg', 'x-upsert': 'true' }, body: b.blob }, 120000);
+        const put = (path, body) => tfetch(`${url}/storage/v1/object/photos/${pathFor(path).split('/').map(encodeURIComponent).join('/')}`, { method: 'POST',
+          headers: { apikey: key, Authorization: `Bearer ${tok}`, 'Content-Type': body.type || 'image/jpeg', 'x-upsert': 'true' }, body }, 120000);
+        const res = await put(pr.data.path, b.blob);
         if (!res.ok) throw new Error(`Photo upload failed (${res.status}): ${(await res.text()).slice(0, 160)}`);
-        await putBlob(k, { ...b, uploaded: 1 }); out.photos++; inARow = 0;
+        if (b.small) await put(pr.data.path.replace(/\.jpg$/i, '_small.jpg'), b.small).catch(() => null);   // small copy for the reports; the full photo is what counts
+        const { small, ...keep } = b; await putBlob(k, { ...keep, uploaded: 1 }); out.photos++; inARow = 0;
       } catch (e) { out.failed++; out.error = e.message; if (++inARow >= 2) break; }   // two in a row: the signal is gone, stop for now
     }
     return out;
