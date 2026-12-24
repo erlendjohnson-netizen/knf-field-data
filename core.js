@@ -1,4 +1,5 @@
 /* Storage + sync core. No DOM: loaded by the page and by the service worker (background sync). */
+const CORE_V = '2.02';   // must equal APPV in index.html
 const CORE = (() => {
   const DB_VER = 2;
   // Test mode keeps practice data in its own local database and its own server table, never mixed with project data.
@@ -120,18 +121,8 @@ const CORE = (() => {
       for (let x = r, i = 0; x && i < 6; i++) { if (isDraft(x)) return false; x = x.parent ? recsNow.get(x.parent) : null; }
       return true;
     };
-    // photos first, so a photo record never reaches the server before its image
-    let photos = 0;
-    for (const k of await blobKeys()) {
-      const b = await getBlob(k); if (!b || b.uploaded) continue;
-      const pr = recsNow.get(k); if (!pr || !pr.data.path || !uploadable(pr)) continue;
-      if (pr.deleted) { await putBlob(k, { ...b, uploaded: 1 }); continue; }
-      const res = await tfetch(`${url}/storage/v1/object/photos/${pathFor(pr.data.path).split('/').map(encodeURIComponent).join('/')}`, { method: 'POST',
-        headers: { apikey: key, Authorization: `Bearer ${tok}`, 'Content-Type': b.blob.type || 'image/jpeg', 'x-upsert': 'true' }, body: b.blob }, 120000);
-      if (!res.ok) throw new Error(`Photo upload failed (${res.status}): ${(await res.text()).slice(0, 160)}`);
-      await putBlob(k, { ...b, uploaded: 1 }); photos++;
-    }
-    // push
+    // records first: they are tiny, and must never wait for a photo on weak signal. A photo's own record waits until its
+    // picture is on the server (syncPhotos below).
     const pendingBlobs = new Set();
     for (const k of await blobKeys()) { const b = await getBlob(k); if (b && !b.uploaded) pendingBlobs.add(k); }
     const dirty = (await dirtyRecs()).filter(r => uploadable(r) && !(r.tbl === 'photos' && pendingBlobs.has(r.id)));
@@ -152,7 +143,7 @@ const CORE = (() => {
     // pull (1-minute overlap so late-committing writes are never skipped; applying twice is harmless)
     let cursor = (await getMeta('pull_cursor')) || '1970-01-01T00:00:00Z';
     const since = new Date(new Date(cursor).getTime() - 60000).toISOString();
-    let pulled = 0, last = cursor;
+    let pulled = 0, last = cursor, overridden = 0;
     for (let page = 0; page < 200; page++) {
       const res = await tfetch(`${url}/rest/v1/${TBL()}?select=*&synced_at=gt.${encodeURIComponent(since)}&order=synced_at.asc,id.asc&offset=${page * 1000}&limit=1000`, { headers: H }, 60000);
       if (!res.ok) throw new Error(`Download failed (${res.status})`);
@@ -164,6 +155,7 @@ const CORE = (() => {
         const l = local.get(s.id);
         if (l && l.dirty && l.updated_at > s.updated_at) continue; // local edit is newer; it will be pushed next round
         if (l && !l.dirty && l.updated_at === s.updated_at && !!l.deleted === !!s.deleted) { if (s.synced_at > last) last = s.synced_at; continue; }
+        if (l && l.dirty && l.updated_at !== s.updated_at) { overridden++; await keepConflict(l, s); }   // someone else's later edit wins: keep ours on this device
         apply.push({ id: s.id, tbl: s.tbl, site: s.site_id, parent: s.parent_id, data: s.data || {}, created_at: s.created_at, updated_at: s.updated_at,
           created_by: s.created_by, updated_by: s.updated_by, created_uid: s.created_uid || null, deleted: s.deleted ? 1 : 0, dirty: 0 });
         if (s.synced_at > last) last = s.synced_at;
@@ -173,7 +165,39 @@ const CORE = (() => {
     }
     await setMeta('pull_cursor', last);
     await setMeta('last_sync', new Date().toISOString());
-    return { pushed, pulled, photos };
+    return { pushed, pulled, overridden };
+  }
+  /* an edit made here that lost to a later edit from another device is kept (the last 50), so it can be looked up */
+  async function keepConflict(mine, theirs) {
+    const list = (await getMeta('conflicts')) || [];
+    list.push({ at: new Date().toISOString(), id: mine.id, tbl: mine.tbl, mine: { data: mine.data, updated_at: mine.updated_at, updated_by: mine.updated_by }, theirs: { updated_at: theirs.updated_at, updated_by: theirs.updated_by } });
+    await setMeta('conflicts', list.slice(-50));
+  }
+  /* photos go up on their own after the records, one at a time: a photo that fails is skipped and tried again next time.
+     Returns {photos, failed, error}; call sync() afterwards to send the records of the photos that made it. */
+  let photoRun = null;
+  function syncPhotos() { if (!photoRun) photoRun = doPhotos().finally(() => photoRun = null); return photoRun; }
+  async function doPhotos() {
+    const out = { photos: 0, failed: 0, error: null };
+    const { url, key, sess } = await cfg();
+    if (!url || !key || !sess || sess.expired || (typeof navigator !== 'undefined' && navigator.onLine === false)) return out;
+    const recs = new Map((await allRecs()).map(r => [r.id, r]));
+    const held = r => { for (let x = r, i = 0; x && i < 6; i++) { if (!x.deleted && x.data && x.data._status === 'draft') return true; if (x.parent && !recs.has(x.parent)) return true; x = x.parent ? recs.get(x.parent) : null; } return false; };
+    let inARow = 0;
+    for (const k of await blobKeys()) {
+      const b = await getBlob(k); if (!b || b.uploaded) continue;
+      const pr = recs.get(k); if (!pr || !pr.data.path) continue;
+      if (pr.deleted) { await putBlob(k, { ...b, uploaded: 1 }); continue; }
+      if (held(pr)) continue;
+      try {
+        const tok = await token();
+        const res = await tfetch(`${url}/storage/v1/object/photos/${pathFor(pr.data.path).split('/').map(encodeURIComponent).join('/')}`, { method: 'POST',
+          headers: { apikey: key, Authorization: `Bearer ${tok}`, 'Content-Type': b.blob.type || 'image/jpeg', 'x-upsert': 'true' }, body: b.blob }, 120000);
+        if (!res.ok) throw new Error(`Photo upload failed (${res.status}): ${(await res.text()).slice(0, 160)}`);
+        await putBlob(k, { ...b, uploaded: 1 }); out.photos++; inARow = 0;
+      } catch (e) { out.failed++; out.error = e.message; if (++inARow >= 2) break; }   // two in a row: the signal is gone, stop for now
+    }
+    return out;
   }
   /* people: the signed-in person's profile (name, role) and, for the PI, account management */
   async function rest(path, opts = {}, ms = 20000) {
@@ -213,6 +237,6 @@ const CORE = (() => {
     const j = await r.json(); if (!j[0]) return null;
     await setMeta('registry', j[0].payload); return j[0].payload;
   }
-  return { myProfile, setMyName, listProfiles, changePassword, setMustChange, adminCall, setReports, setTestOnly, newUsersTestOnly, setNewUsersTestOnly, reportsCall, fetchRegistry, setMode, mode: () => MODE, db, allRecs, putRec, putMany, getMeta, setMeta, dirtyRecs, sync, signIn, signOut, cfg, getBlob, putBlob, delBlob, pendingPhotos, fetchPhoto };
+  return { myProfile, setMyName, listProfiles, changePassword, setMustChange, adminCall, setReports, setTestOnly, newUsersTestOnly, setNewUsersTestOnly, reportsCall, fetchRegistry, setMode, mode: () => MODE, db, allRecs, putRec, putMany, getMeta, setMeta, dirtyRecs, sync, syncPhotos, signIn, signOut, cfg, getBlob, putBlob, delBlob, pendingPhotos, fetchPhoto };
 })();
 if (typeof self !== 'undefined') self.CORE = CORE;

@@ -1,10 +1,10 @@
 /* Service worker: offline app shell + background upload (Chrome/Edge on Android and Windows). */
-const VERSION = 'knf-v2.01.0';
+const VERSION = 'knf-v2.02.0';
 const SHELL = ['./', './index.html', './schema.js', './core.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png', './vendor/qrcode.js', './vendor/jsQR.js', './vendor/la_parishes.js', './vendor/knf_districts.js'];
-importScripts('./core.js');
+importScripts('./core.js?v=2.02');   // the number makes the browser fetch the matching file, not a saved older one
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== VERSION && k !== 'knf-imagery').map(k => caches.delete(k)))).then(() => self.clients.claim()));
@@ -25,11 +25,12 @@ self.addEventListener('fetch', e => {
   // network-first for the app files so updates arrive when online; the saved copy when offline.
   // On weak signal (one bar in the forest) the network can hang for a minute: after 4 s use the saved copy,
   // and let the download finish in the background so the next start is up to date.
-  const net = fetch(e.request).then(r => {
+  const net = fetch(e.request, { cache: 'no-cache' }).then(r => {
     if (r.ok) { const c = r.clone(); caches.open(VERSION).then(ca => ca.put(e.request, c)); }
     return r;
   });
-  const saved = () => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match('./index.html')).then(r => r || caches.match('./'));
+  // this version's own files first, so files of two versions are never mixed
+  const saved = () => caches.open(VERSION).then(c => c.match(e.request, { ignoreSearch: true })).then(r => r || caches.match(e.request, { ignoreSearch: true })).then(r => r || (e.request.mode === 'navigate' ? caches.match('./index.html') : null));
   e.respondWith(new Promise(resolve => {
     let done = false; const fin = r => { if (!done && r) { done = true; resolve(r); } };
     const t = setTimeout(() => saved().then(fin), 4000);
@@ -39,7 +40,7 @@ self.addEventListener('fetch', e => {
 });
 async function bgSync() {
   let r = null;
-  for (const m of ['live', 'test']) { CORE.setMode(m); try { const x = await CORE.sync(); if (m === 'live') r = x; } catch (e) { } }
+  for (const m of ['live', 'test']) { CORE.setMode(m); try { const x = await CORE.sync(); if (m === 'live') r = x; if ((await CORE.syncPhotos()).photos) await CORE.sync(); } catch (e) { } }
   CORE.setMode('live');
   const cl = await self.clients.matchAll();
   cl.forEach(c => c.postMessage({ type: 'synced', result: r }));

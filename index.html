@@ -182,13 +182,22 @@ body:has(#missbar) #app{padding-bottom:110px}
 <a id="testbar" class="testbar hidden" href="#/settings">🧪 TEST MODE: practice data only, kept separate from project data</a>
 <a id="draftbar" class="draftbar hidden" href="#/drafts"></a>
 <main id="app"></main>
-<script src="schema.js"></script>
+<script src="schema.js?v=2.02"></script>
 <script src="vendor/qrcode.js"></script>
 <script src="vendor/jsQR.js"></script>
 <script src="vendor/la_parishes.js"></script>
 <script src="vendor/knf_districts.js"></script>
-<script src="core.js"></script>
+<script src="core.js?v=2.02"></script>
 <script>
+/* the page, schema.js and core.js must be from the same version. If a weak connection mixed them, load again (once), then say so. */
+(() => {
+  const want = new URL(document.querySelector('script[src^="schema.js"]').src).searchParams.get('v');
+  if (typeof SCHEMA_V === 'string' && SCHEMA_V === want && typeof CORE_V === 'string' && CORE_V === want) return;
+  let tried = false; try { tried = sessionStorage.getItem('knf-mixed') === want; sessionStorage.setItem('knf-mixed', want); } catch (e) { }
+  if (!tried) return setTimeout(() => location.reload(), 1500);
+  addEventListener('load', () => { const d = document.createElement('div'); d.className = 'check'; d.style.cssText = 'margin:8px;border:2px solid var(--bad)'; d.id = 'mixed';
+    d.innerHTML = '<b>The app update did not finish downloading.</b> Get a better signal and reload before entering data. <button class="btn sm" onclick="location.reload()">Reload</button>'; document.body.prepend(d); });
+})();
 'use strict';
 /* ================= test mode ================= */
 let TESTMODE = false;
@@ -372,13 +381,26 @@ function compute(tbl, d, ctx) {
 
 /* ================= persistence ================= */
 async function save(rec) {
-  rec.updated_at = now(); rec.updated_by = me(); rec.dirty = 1;
+  // always later than the version it replaces, even when this device's clock runs behind
+  const was = S.recs.get(rec.id)?.updated_at || rec.updated_at, t = now();
+  rec.updated_at = was && Date.parse(was) >= Date.parse(t) ? new Date(Date.parse(was) + 1).toISOString() : t; rec.updated_by = me(); rec.dirty = 1;
   if (rec.data && typeof rec.data === 'object') rec.data._appv = APPV;   // shows which devices are behind
   if (rec.tbl === 'levels' && rec.data?.bag_qr && live('bags').some(b => b.parent === rec.id && b.data.qr === rec.data.bag_qr)) { const d = { ...rec.data }; delete d.bag_qr; rec.data = d; }
   if (!rec.created_at) { rec.created_at = rec.updated_at; rec.created_by = me(); rec.created_uid = S.session?.uid || null; if (S.device && rec.data && !rec.data._dev) rec.data._dev = S.device; }
   S.recs.set(rec.id, rec);
   await CORE.putRec(rec);
+  if (rec.tbl === 'excavations' && !rec.deleted) await matchLevelIds(rec);
   updatePill(); queueSync();
+}
+/* level IDs start with their excavation's ID: when an STP or unit is renumbered or moved, its levels (and dating samples) follow */
+async function matchLevelIds(exc) {
+  const eid = exc.data.excavationid; if (!eid) return;
+  for (const l of kids(exc.id, 'levels')) {
+    const old = l.data.levelid; if (!old || l.data.levelno == null || l.data.levelno === '') continue;
+    const id = eid + pad(Math.min(euIndex(l.data.excavation_unit), 99), 2) + pad(l.data.levelno, 3); if (id === old) continue;
+    l.data = { ...l.data, levelid: id }; await save(l);
+    for (const m of live('samples').filter(m => m.data.level_id === l.id && String(m.data.catalogno || '').startsWith(old))) { m.data = { ...m.data, catalogno: id + String(m.data.catalogno).slice(old.length) }; await save(m); }
+  }
 }
 /* who may delete: staff roles may delete anything; everyone else only records they made themselves
    (the server enforces the same rule; see is_staff() in supabase_setup.sql) */
@@ -424,7 +446,17 @@ async function runSync(manual) {
     if (r && !r.skipped) { await reload(); if (r.pulled) await migrateCodes(); if (r.pulled) await ensureBagLetter().catch(() => { }); refreshProfile(); if (manual) toast(`Synced: ${r.pushed} up, ${r.pulled} down`); if (r.pulled && !S.formDirty && !scanStream && !document.querySelector('.modal')) render(); }   // never redraw under someone typing or scanning
   } catch (e) { S.syncErr = e.message; plog('sync', e.message); if (manual) toast(e.message); }
   S.syncing = false; S.lastSync = await CORE.getMeta('last_sync'); S.session = await CORE.getMeta('session'); updatePill();
+  if (!S.syncErr) sendPhotos();   // in the background: the records are already safe, and the app stays usable
   if (location.hash.startsWith('#/data')) render();
+}
+async function sendPhotos() {
+  if (S.sendingPhotos) return; S.sendingPhotos = true;
+  try {
+    const p = await CORE.syncPhotos(); S.photoErr = p.error;
+    if (p.error) plog('photos', `${p.failed} not sent: ${p.error}`);
+    if (p.photos) { await CORE.sync(); await reload(); }   // now the records of those photos
+  } catch (e) { plog('photos', e.message); }
+  S.sendingPhotos = false; updatePill();
 }
 async function reload() { S.recs = new Map((await CORE.allRecs()).map(r => [r.id, r])); }
 function pending() { let n = 0; S.recs.forEach(r => { if (r.dirty && (r.deleted || !isDraftChain(r))) n++; }); return n; }
@@ -5497,7 +5529,7 @@ $('#hdr').addEventListener('click', e => { if (e.target.closest('button,a,input,
 addEventListener('beforeunload', e => { if (S.formDirty || draftCount()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---- problem log: errors and slow / failed server calls are kept on this device (Settings → Problem log) ---- */
-const APPV = '2.01';
+const APPV = '2.02';
 async function plog(kind, msg) {
   try {
     const e = { t: new Date().toISOString(), v: APPV, kind, msg: String(msg || '').slice(0, 400), at: location.hash, online: navigator.onLine };
